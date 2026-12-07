@@ -5,3 +5,6 @@ __pycache__/
 *.log
 .claude/
 daten/
+
+# eigene Buchstaben (persönliche Handschrift)
+*.hwb

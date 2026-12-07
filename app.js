@@ -47,7 +47,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-11-23a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-07a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -1436,7 +1436,7 @@
 
   // ---------------- App-Zustand ----------------
   const state = {
-    settings: { paper: 'nwgrid', lineSpacing: GRID, finger: false, style: 'own', check: false, v: 2 },
+    settings: { paper: 'nwgrid', lineSpacing: GRID, finger: false, style: 'own', check: false, writer: 'glyphs', v: 2 },
     tool: 'ball',
     lastPen: 'ball',
     pens: {
@@ -3258,7 +3258,47 @@
     return (await Promise.all(jobs)).filter(Boolean).flat();
   }
 
+  // ---------------- Buchstaben-Baukasten (Standard) ----------------
+  let glyphsTried = false;
+  async function loadGlyphs() {
+    if (Glyphs.ready() || glyphsTried) return;
+    glyphsTried = true;
+    const data = await Store.get('glyphLib');
+    if (data) try { Glyphs.use(data); } catch (e) { console.warn(e); }
+  }
+  async function useGlyphs() {
+    if (state.settings.writer === 'ai') return false;
+    await loadGlyphs();
+    if (!Glyphs.ready()) showStatus('Keine Buchstaben-Datei geladen (Einstellungen), schreibe mit KI', 3500);
+    return Glyphs.ready();
+  }
+
+  // Text sofort aus eigenen Buchstaben setzen; gibt die neuen Striche zurück
+  function glyphStrokes(text, at, right, ink) {
+    const lines = Glyphs.layout(text, { x: at.x, y: at.y, right, lineSpacing: state.settings.lineSpacing, next: nextLineY });
+    const out = [];
+    for (const ln of lines) {
+      for (const pts of ln.strokes) {
+        if (!pts.length) continue;
+        const st = { id: uid(), pts: pts.map((p) => [+p[0].toFixed(2), +p[1].toFixed(2), +p[2].toFixed(2)]), color: ink.color, width: ink.width };
+        st.bounds = Ink.strokeBounds(st);
+        out.push(st);
+      }
+    }
+    return out;
+  }
+
   async function writeText(text, at) {
+    if (await useGlyphs()) {
+      const t0 = performance.now();
+      const all = glyphStrokes(text, at, rightEdge(), { color: state.color, width: state.width });
+      page.marker = null;
+      page.strokes.push(...all);
+      if (all.length) pushAction({ type: 'add', strokes: all });
+      page.render();
+      showStatus(`Fertig (${Math.max(1, Math.round(performance.now() - t0))} ms)`, 1500);
+      return;
+    }
     const bias = +$('bias').value;
     await withEngine();
     const check = state.settings.check && await loadOCR();
@@ -3295,6 +3335,22 @@
   async function textToHand(items) {
     if (!items.length || handBusy) return;
     handBusy = true;
+    if (await useGlyphs()) {
+      const removed = [], added = [];
+      for (const it of items) {
+        const x = it.pts[0][0], right = Math.min(PAGE_W - 10, Math.max(it.pts[1][0], x + 260));
+        const st = glyphStrokes(it.text, { x, y: it.pts[0][1] + it.width * 1.1 }, right, { color: it.color, width: state.pens.ball.width });
+        page.strokes = page.strokes.filter((q) => q !== it);
+        page.strokes.push(...st);
+        removed.push(it); added.push(...st);
+      }
+      pushAction({ type: 'swap', removed, added });
+      page.render();
+      scheduleSave();
+      showStatus('In Handschrift umgewandelt', 1500);
+      handBusy = false;
+      return;
+    }
     try {
       await withEngine();
       const check = state.settings.check && await loadOCR();
@@ -3369,6 +3425,9 @@
     page.render();
   }
   function updateTextWarn() {
+    const glyphMode = state.settings.writer !== 'ai' && Glyphs.ready();
+    $('bias').parentElement.hidden = glyphMode;          // „Sorgfalt“ gibt es nur bei der KI
+    if (glyphMode) { $('textWarn').textContent = ''; return; }
     const t = $('textInput').value;
     const r = Ink.toModelText(t);
     const notes = [];
@@ -3709,6 +3768,15 @@
     await withEngine();
   }
 
+  async function updateGlyphInfo() {
+    await loadGlyphs();
+    const st = Glyphs.stats();
+    $('glyphReset').hidden = !st;
+    $('glyphInfo').textContent = !st ? 'Noch keine Buchstaben-Datei geladen – bis dahin schreibt die KI.'
+      : `Geladen: ${st.chars} Zeichen, ${st.pieces} verbundene Stücke, ${st.words} ganze Wörter aus deinen Notizen.`
+        + (state.settings.writer === 'ai' ? ' (Zurzeit ist aber die KI eingestellt.)' : '');
+  }
+
   async function updateModelInfo() {
     await engine.init().catch(() => {});
     $('modelInfo').textContent = engine.custom
@@ -4027,6 +4095,8 @@
       $('setLine').disabled = nwGrid();
       $('setFinger').checked = state.settings.finger;
       $('setCheck').checked = state.settings.check;
+      $('setWriter').value = state.settings.writer === 'ai' ? 'ai' : 'glyphs';
+      updateGlyphInfo();
       $('setName').value = state.settings.userName || '';
       renderBackupInfo();
       Store.get('claudeKey').then((k) => { $('setClaudeKey').placeholder = k ? 'gespeichert (zum Ändern neu eingeben)' : 'sk-ant-…'; });
@@ -4067,6 +4137,26 @@
       if (state.settings.check && await loadOCR()) showStatus('Texterkennung bereit', 1500);
     };
     $('setStyle').onchange = () => { state.settings.style = $('setStyle').value; saveSettings(); };
+    $('setWriter').onchange = () => { state.settings.writer = $('setWriter').value; saveSettings(); updateGlyphInfo(); };
+    $('glyphFile').onchange = async () => {
+      const f = $('glyphFile').files[0];
+      if (!f) return;
+      $('glyphInfo').textContent = 'Buchstaben werden geladen …';
+      try {
+        const data = JSON.parse(await f.text());
+        Glyphs.use(data);
+        await Store.set('glyphLib', data);
+        glyphsTried = true;
+        showStatus('Eigene Buchstaben geladen', 2000);
+      } catch (e) { alert('Fehler: ' + e.message); }
+      $('glyphFile').value = '';
+      updateGlyphInfo();
+    };
+    $('glyphReset').onclick = async () => {
+      if (!confirm('Buchstaben-Datei von diesem Gerät entfernen?')) return;
+      await Store.del('glyphLib');
+      location.reload();
+    };
     $('modelFile').onchange = async () => {
       const f = $('modelFile').files[0];
       if (!f) return;
@@ -4094,9 +4184,12 @@
     await loadLibrary();
     $('libSort').value = lib.sort;
     showLibrary();
-    if (!state.samples.length) showStatus('Tipp: Unter „Meine Handschrift“ zuerst ein paar Sätze schreiben', 5000);
-    // Modell im Hintergrund vorladen
-    setTimeout(() => engine.init().catch((e) => console.error(e)), 500);
+    await loadGlyphs();
+    if (state.settings.writer === 'ai' || !Glyphs.ready()) {
+      if (!Glyphs.ready()) showStatus('Tipp: In den Einstellungen deine Buchstaben-Datei (.hwb) laden', 5000);
+      // KI-Modell im Hintergrund vorladen (nur nötig, wenn die KI schreibt)
+      setTimeout(() => engine.init().catch((e) => console.error(e)), 500);
+    }
 
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
       navigator.serviceWorker.register('sw.js').catch(() => {});
