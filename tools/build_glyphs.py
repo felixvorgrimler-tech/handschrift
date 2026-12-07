@@ -1,100 +1,176 @@
-"""Buchstaben-Baukasten aus den eigenen Notizen bauen (wie die „Handschrift-App“-Bauanleitung, Abschnitt 9).
+"""Buchstaben-Baukasten aus den eigenen Notizen bauen (nach der Bauanleitung „Text → eigene Handschrift“).
 
-    python tools/build_glyphs.py [--ocr] <ausgabe.hwb>
+    python tools/build_glyphs.py <ausgabe.hwb>
 
-1. Lernen: Zeilen mit bekanntem Text (Abschriften; mit --ocr zusätzlich sicher erkannte Zeilen) werden zerlegt:
-   - Striche, die sich waagerecht überlappen, bilden ein Zeichen (t-Strich, i-Punkt, Umlaute).
-   - Die größten Lücken trennen die Wörter.
-   - Zeichengruppen werden den Buchstaben über die typische Buchstabenbreite zugeordnet (dynamische Programmierung):
-     ein Strich-Block kann ein Buchstabe sein oder mehrere verbundene („ch“, „en“, „sch“).
-   - Nur Zuordnungen, deren Breiten gut passen, werden übernommen.
-2. Prüfen: je Zeichen nur Varianten, die dem typischen Aussehen ähneln (Ausreißer = falsch zerlegt).
-3. Ausgabe: JSON mit mehreren echten Varianten je Zeichen, Paar und häufigem Wort, alles in x-Höhen
-   relativ zur Grundlinie. Die Datei enthält deine Handschrift: nicht ins öffentliche Repo, nur lokal/Drive.
+Lernen einer beschrifteten Zeile:
+  1. grobe Größe aus den Strichhöhen
+  2. Striche zu Gruppen (waagerechte Überlappung > 35 % der schmaleren Breite), kleine Teile (i-Punkte, Umlaute)
+     zur Gruppe darunter
+  3. Wörter an den größten Lücken trennen
+  4. Gruppen per dynamischer Programmierung den Buchstaben zuordnen (1:1, 2–3 Buchstaben : 1 Gruppe,
+     1 Buchstabe : 2 Gruppen); unsichere Wörter verwerfen; x-Höhe bei Bedarf aus 7 Kandidaten wählen
+  5. x-Höhe aus den Kleinbuchstaben, Grundlinie als Ausgleichsgerade durch die Unterkanten (Schräglage weg)
+  6. normalisieren (Einheit x-Höhe, Grundlinie y = 0, y nach unten) und auf Plausibilität prüfen
+Modell: vier Filter (Ausreißer, Formtreue zum Medoid, Ähnlichkeit zur Ersatzschrift, keine Fremden),
+höchstens 8 Varianten je Zeichen, verbundene Zeichen nur bei mindestens 2 Exemplaren.
+Die Ausgabe enthält deine Handschrift: nicht ins öffentliche Repo, nur lokal/Drive.
 """
-import json, math, os, random, statistics as st, sys, glob
+import json, math, os, statistics as st, sys
 
-ROOT = os.path.join(os.path.dirname(__file__), '..', 'daten')
-SOURCES = [('seiten_v2', 'abschrift_v2.json'), ('seiten', 'abschrift.json')]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import skelett
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'daten')
+FOLDERS = ['seiten_v2', 'seiten', 'seiten_rest']
+LABELS = ['abschrift_v2.json', 'abschrift.json', 'abschrift_neu.json']
+PT_TO_PAGE = 1000 / 595          # Notewise-PDF (A4 in pt) → Seiteneinheiten der App
 XH_CHARS = set('acemnorsuvwxz')
-XH_RATIO = 1.45     # typische Blockhöhe / x-Höhe (in build() aus den gut messbaren Zeilen bestimmt)
-MAX_VAR = 14          # höchstens so viele Varianten je Zeichen/Paar in der Datei
-MAX_WORD_VAR = 4
-COST_MAX = 0.10      # mittlere Breitenabweichung (log²) je Block, darüber gilt die Zuordnung als unsicher
+UPPER_DIGIT = set('ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜ0123456789')
+ASC = set('bdfhkltäöüß') | UPPER_DIGIT
+DESC = set('gjpqy')
+BASE_STAND = XH_CHARS | set('bdhkltäöüßi') | UPPER_DIGIT
+MAX_VAR, MAX_WORD_VAR = 8, 3
 
 
-def bbox(s):
-    xs = [p[0] for p in s]; ys = [p[1] for p in s]
-    return min(xs), min(ys), max(xs), max(ys)
+# ---------------- Daten ----------------
+def find_page(page):
+    for d in FOLDERS:
+        f = os.path.join(ROOT, d, page + '.json')
+        if os.path.exists(f):
+            return f
+    return None
 
 
-def clusters(strokes):
-    """Striche, die sich waagerecht überlappen, gehören zu einem Block."""
-    items = sorted(((bbox(s), s) for s in strokes if len(s) > 1), key=lambda t: t[0][0])
-    out = []
-    for b, s in items:
-        if out and b[0] <= out[-1]['x1']:
-            c = out[-1]; c['strokes'].append(s)
-            c['x1'] = max(c['x1'], b[2]); c['y0'] = min(c['y0'], b[1]); c['y1'] = max(c['y1'], b[3])
-        else:
-            out.append({'x0': b[0], 'x1': b[2], 'y0': b[1], 'y1': b[3], 'strokes': [s]})
-    return out
-
-
-def load_lines(extra=None):
-    seen, lines = set(), []
-    for folder, ab in SOURCES:
-        abp = os.path.join(ROOT, ab)
-        if not os.path.exists(abp):
+def load_lines():
+    lines, seen = [], set()
+    for lab in LABELS:
+        p = os.path.join(ROOT, lab)
+        if not os.path.exists(p):
             continue
-        texts = json.load(open(abp, encoding='utf-8'))
-        for page, tl in texts.items():
-            f = os.path.join(ROOT, folder, page + '.json')
-            if page in seen or not os.path.exists(f):
+        for page, tl in json.load(open(p, encoding='utf-8')).items():
+            f = find_page(page)
+            if not f:
                 continue
-            seen.add(page)
             for ln in json.load(open(f, encoding='utf-8'))['lines']:
+                lid = f'{page}:{ln["n"]}'
                 t = (tl.get(str(ln['n'])) or '').strip()
-                if t and ln.get('strokes'):
-                    lines.append({'id': f'{page}:{ln["n"]}', 'text': t, 'strokes': ln['strokes'], 'src': 'abschrift'})
-    if extra:
-        for it in extra:
-            if it['id'].split(':')[0] not in seen:
-                lines.append(it)
+                if t and ln.get('strokes') and lid not in seen:
+                    seen.add(lid)
+                    lines.append({'id': lid, 'text': t, 'strokes': ln['strokes']})
     return lines
 
 
-def split_words(cl, n):
-    """n Wörter: an den n-1 größten Lücken trennen."""
-    if len(cl) < n:
-        return None
-    gaps = sorted(range(1, len(cl)), key=lambda i: cl[i]['x0'] - cl[i - 1]['x1'], reverse=True)[:n - 1]
-    groups, prev = [], 0
-    for c in sorted(gaps) + [len(cl)]:
-        groups.append(cl[prev:c]); prev = c
+def bbox(pts):
+    xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+# ---------------- 5.1 Größe ----------------
+def est_size(strokes):
+    hs = sorted(bbox(s)[3] - bbox(s)[1] for s in strokes)
+    big = [h for h in hs if h > 0.3 * hs[-1]] or hs
+    return st.median(big) * 0.8
+
+
+# ---------------- 5.2 Gruppen ----------------
+class G:
+    def __init__(self, idx, s):
+        self.idx = [idx]; self.strokes = [s]
+        self.x0, self.y0, self.x1, self.y1 = bbox(s)
+
+    def add(self, o):
+        self.idx += o.idx; self.strokes += o.strokes
+        self.x0 = min(self.x0, o.x0); self.y0 = min(self.y0, o.y0); self.x1 = max(self.x1, o.x1); self.y1 = max(self.y1, o.y1)
+
+    @property
+    def w(self): return self.x1 - self.x0
+
+    @property
+    def h(self): return self.y1 - self.y0
+
+    def ordered(self):
+        return [s for _, s in sorted(zip(self.idx, self.strokes), key=lambda t: t[0])]
+
+
+def group(strokes, xh):
+    items = sorted((G(i, s) for i, s in enumerate(strokes)), key=lambda g: g.x0)
+    groups = []
+    for g in items:
+        if groups:
+            last = groups[-1]
+            ov = min(last.x1, g.x1) - max(last.x0, g.x0)
+            if ov > 0.35 * max(min(last.w, g.w), 0.25 * xh):
+                last.add(g); continue
+        groups.append(g)
+    # i-Punkte, Umlaute: kleine Gruppen zur nächsten großen Gruppe darunter
+    small = [g for g in groups if max(g.w, g.h) < 0.4 * xh]
+    big = [g for g in groups if max(g.w, g.h) >= 0.4 * xh]
+    for d in small:
+        best, bd = None, 1e9
+        for b in big:
+            side = max(0.0, b.x0 - d.x1, d.x0 - b.x1)
+            if side <= 0.35 * xh and d.y1 <= b.y0 + b.h / 3 and b.y1 > d.y1:
+                dist = max(0.0, b.y0 - d.y1) + side
+                if dist < bd:
+                    best, bd = b, dist
+        if best:
+            best.add(d); groups.remove(d)
+    groups.sort(key=lambda g: g.x0)
     return groups
 
 
-def align(word, blocks, cw, xh):
-    """Buchstaben den Blöcken zuordnen: (Buchstabenfolge, Blockfolge)-Paare mit kleinster Breitenabweichung.
-    Ein Block = 1–4 Buchstaben, oder ein Buchstabe = 2–3 Blöcke (z. B. „k“, „E“ aus getrennten Strichen)."""
-    n, m = len(word), len(blocks)
+# ---------------- 5.3 Wörter ----------------
+def split_words(groups, n):
+    if len(groups) < n:
+        return None
+    gaps, right = [], groups[0].x1
+    for i in range(1, len(groups)):
+        gaps.append((groups[i].x0 - right, i)); right = max(right, groups[i].x1)
+    cuts = sorted(i for _, i in sorted(gaps, reverse=True)[:n - 1])
+    out, prev = [], 0
+    for c in cuts + [len(groups)]:
+        out.append(groups[prev:c]); prev = c
+    return out
+
+
+# ---------------- 5.4 Zuordnen ----------------
+def exp_char(c):
+    if c in "ijlrtf.,:;!'|()1":
+        return 0.4
+    if c in 'mwMW':
+        return 1.4
+    if c.isupper():
+        return 1.0
+    return 0.8
+
+
+def exp_w(s):
+    return sum(exp_char(c) for c in s) + 0.25 * (len(s) - 1)
+
+
+def align(word, gs, xh):
+    n, m = len(word), len(gs)
     INF = float('inf')
     best = [[INF] * (m + 1) for _ in range(n + 1)]
     back = [[None] * (m + 1) for _ in range(n + 1)]
     best[0][0] = 0.0
-    exp = lambda a, b: sum(cw.get(ch, 0.55) for ch in word[a:b]) + 0.08 * (b - a - 1)
-    width = lambda a, b: (blocks[b - 1]['x1'] - blocks[a]['x0']) / xh
     for i in range(n + 1):
         for j in range(m + 1):
             if best[i][j] == INF:
                 continue
-            steps = [(a, 1) for a in range(1, 5)] + [(1, b) for b in (2, 3)]
-            for a, b in steps:
+            for a, b in ((1, 1), (2, 1), (3, 1), (1, 2)):
                 if i + a > n or j + b > m:
                     continue
-                e, w = exp(i, i + a), width(j, j + b)
-                c = math.log(max(w, 0.02) / max(e, 0.02)) ** 2 + (0.05 * (a - 1)) + (0.15 * (b - 1))
+                part = word[i:i + a]
+                if a > 1 and not part.isalpha():
+                    continue
+                e = exp_w(part)
+                w = (max(g.x1 for g in gs[j:j + b]) - gs[j].x0) / xh
+                c = abs(w - e) / max(e, 0.4) + 0.25 * (a - 1)
+                if b == 2:
+                    g1, g2 = gs[j], gs[j + 1]
+                    touch = (g2.x0 - g1.x1) / xh < 0.15 and min(g1.w, g2.w) / xh < 0.25
+                    c += 0.1 if touch else 0.5
                 if best[i][j] + c < best[i + a][j + b]:
                     best[i + a][j + b] = best[i][j] + c
                     back[i + a][j + b] = (i, j)
@@ -103,268 +179,313 @@ def align(word, blocks, cw, xh):
     out, i, j = [], n, m
     while (i, j) != (0, 0):
         pi, pj = back[i][j]
-        out.append((word[pi:i], blocks[pj:j]))
-        i, j = pi, pj
+        out.append((word[pi:i], gs[pj:j])); i, j = pi, pj
     out.reverse()
-    return out, best[n][m] / max(1, len(out))
+    cost = best[n][m] / len(out)
+    return (out, cost) if cost <= 0.45 else (None, cost)
 
 
-def line_metrics(groups, words):
-    """Grundlinie und x-Höhe einer Zeile aus den Blöcken der x-Höhen-Buchstaben (a, c, e, m, n, o …)."""
-    bottoms, heights = [], []
-    for w, g in zip(words, groups):
-        if len(g) == len(w):
-            for ch, c in zip(w, g):
-                if ch in XH_CHARS:
-                    bottoms.append(c['y1']); heights.append(c['y1'] - c['y0'])
-    if len(heights) >= 3:
-        return st.median(bottoms), st.median(heights)
-    # zu wenig einzelne Buchstaben (verbundene Schrift): aus allen Blöcken schätzen
-    # (Median der Unterkanten = Grundlinie; Median der Blockhöhen / XH_RATIO = x-Höhe)
-    cl = [c for g in groups for c in g]
-    if len(cl) < 4:
-        return None, None
-    return st.median(c['y1'] for c in cl), st.median(c['y1'] - c['y0'] for c in cl) / XH_RATIO
+def try_line(strokes, words, xh):
+    wg = split_words(group(strokes, xh), len(words))
+    if not wg:
+        return None
+    res, ok, cost = [], 0, 0.0
+    for w, gs in zip(words, wg):
+        al, c = align(w, gs, xh)
+        res.append((w, gs, al))
+        if al:
+            ok += 1; cost += c
+    return {'words': res, 'ok': ok, 'cost': cost, 'xh': xh}
 
 
-def norm_strokes(blocks, x0, base, xh):
-    return [[[round((p[0] - x0) / xh, 3), round((p[1] - base) / xh, 3), round(p[2], 2)] for p in s]
-            for c in blocks for s in c['strokes']]
+def sure_xh(words, wg):
+    hs = [g.h for w, gs in zip(words, wg) if len(w) == len(gs) for ch, g in zip(w, gs) if ch in XH_CHARS]
+    return st.median(hs) if len(hs) >= 2 else None
 
 
-def raster(v, rows=14, cols=None):
-    """grobes Bild: feste Höhe (Oberlänge bis Unterlänge), Breite aufs Stück bezogen; Linien statt nur Punkte, leicht weichgezeichnet"""
-    cols = cols or rows
-    g = [0.0] * (rows * cols)
-    w = max(v['w'], 0.05)
-    for s in v['s']:
-        for a, b in zip(s, s[1:] or s):
-            for t in (0, .25, .5, .75):
-                x = a[0] + (b[0] - a[0]) * t; y = a[1] + (b[1] - a[1]) * t
-                cx = min(cols - 1, max(0, int(x / w * cols))); cy = min(rows - 1, max(0, int((y + 2.0) / 2.6 * rows)))
-                g[cy * cols + cx] = 1.0
-    o = [0.0] * (rows * cols)
-    for y in range(rows):
-        for x in range(cols):
-            tot = c = 0
-            for dy in (-1, 0, 1):
-                for dx in (-1, 0, 1):
-                    if 0 <= x + dx < cols and 0 <= y + dy < rows:
-                        tot += g[(y + dy) * cols + x + dx]; c += 1
-            o[y * cols + x] = tot / c
-    return o
+def norm(gs, x0, xh, base):
+    return [[[(p[0] - x0) / xh, (p[1] - base(p[0])) / xh, p[2] if len(p) > 2 else 0.8] for p in s]
+            for g in gs for s in g.ordered()]
 
 
-def dist(a, b):
-    return sum((x - y) ** 2 for x, y in zip(a, b))
-
-
-def typical(vs, keep):
-    """Ausreißer weg: übliche Strichzahl, typische Breite/Höhe, dann die dem Medoid (typischsten Exemplar) ähnlichsten Varianten."""
-    if len(vs) >= 4:
-        # zusätzliche oder fehlende Striche = falsch zerlegt (z. B. „l“ mit fremdem i-Punkt, „t“ ohne Querstrich)
-        cnt = {}
-        for v in vs:
-            cnt[len(v['s'])] = cnt.get(len(v['s']), 0) + 1
-        mode = max(cnt, key=cnt.get)
-        same = [v for v in vs if len(v['s']) == mode]
-        if len(same) >= 3:
-            vs = same
-    if len(vs) >= 4:
-        ws = [v['w'] for v in vs]
-        hs = [max(p[1] for s in v['s'] for p in s) - min(p[1] for s in v['s'] for p in s) for v in vs]
-        mw, mh = st.median(ws), st.median(hs)
-        vs = [v for v, w, h in zip(vs, ws, hs) if 0.7 * mw <= w <= 1.4 * mw and 0.75 * mh <= h <= 1.3 * mh] or vs
-    if len(vs) >= 4:
-        rs = [raster(v) for v in vs]
-        tot = [sum(dist(r, q) for q in rs) for r in rs]
-        med = rs[tot.index(min(tot))]
-        d = [dist(r, med) for r in rs]
-        order = sorted(range(len(vs)), key=lambda i: (d[i], vs[i]['cost']))
-        return [vs[i] for i in order[:min(keep, max(2, len(vs) // 2))]]
-    vs.sort(key=lambda v: v['cost'])
-    return vs[:keep]
-
-
-def grounded(ch, v):
-    """Buchstaben stehen auf der Grundlinie: mindestens ein längerer senkrechter Strich muss bis zur Grundlinie reichen.
-    Fängt Stücke ab, die nur aus i-Punkt und einem Rest bestehen (der eigentliche Strich hing am Nachbarn)."""
-    if not ch.isalpha():
-        return True
-    for s in v['s']:
-        ys = [p[1] for p in s]
-        if max(ys) >= -0.2 and max(ys) - min(ys) >= 0.45:
-            return True
-    return False
+def learn_line(ln):
+    strokes, words = [s for s in ln['strokes'] if s], ln['text'].split()
+    if not strokes or not words:
+        return None
+    est = est_size(strokes)
+    if est <= 0:
+        return None
+    wg = split_words(group(strokes, est), len(words))
+    xh0 = sure_xh(words, wg) if wg else None
+    if xh0:
+        r = try_line(strokes, words, xh0)
+    else:
+        cands = [r for r in (try_line(strokes, words, est * f) for f in (0.55, 0.65, 0.75, 0.85, 1.0, 1.15, 1.3)) if r]
+        r = max(cands, key=lambda r: (r['ok'], -r['cost'])) if cands else None
+    if not r or not r['ok']:
+        return None
+    # 5.5 genaue x-Höhe und Grundlinie
+    singles = [(pieces, g[0]) for w, gs, al in r['words'] if al for pieces, g in al if len(pieces) == 1 and len(g) == 1]
+    hs = [g.h for c, g in singles if c in XH_CHARS]
+    if len(hs) >= 2:
+        xh = st.median(hs)
+    else:
+        bs = [g.h for c, g in singles if c in BASE_STAND]
+        xh = st.median(bs) / 1.5 if bs else r['xh']
+    pts = [((g.x0 + g.x1) / 2, g.y1) for c, g in singles if c in BASE_STAND]
+    slope = 0.0
+    if len(pts) >= 3:
+        mx = st.mean(p[0] for p in pts); my = st.mean(p[1] for p in pts)
+        vx = sum((p[0] - mx) ** 2 for p in pts)
+        if vx > 0:
+            slope = max(-0.1, min(0.1, sum((p[0] - mx) * (p[1] - my) for p in pts) / vx))
+    off = st.median(p[1] - slope * p[0] for p in pts) if pts else st.median(g.y1 for w, gs, al in r['words'] for g in gs)
+    base = lambda x: off + slope * x
+    # 5.6 normalisieren, 5.7 prüfen
+    out = {'xh': xh, 'pieces': [], 'words': [], 'gaps': [], 'spaces': []}
+    prev_end = None
+    for wi, (w, gs, al) in enumerate(r['words']):
+        if prev_end is not None:
+            out['spaces'].append((gs[0].x0 - prev_end) / xh)
+        prev_end = max(g.x1 for g in gs)
+        if not al:
+            continue
+        good = True
+        for k, (letters, g) in enumerate(al):
+            x0, x1 = g[0].x0, max(gg.x1 for gg in g)
+            gap = None
+            if k + 1 < len(al):
+                gap = (al[k + 1][1][0].x0 - x1) / xh
+                if -0.3 <= gap <= 1.5:
+                    out['gaps'].append(gap)
+                else:
+                    gap = None
+            v = {'s': norm(g, x0, xh, base), 'w': (x1 - x0) / xh, 'g': gap, 'src': f"{ln['id']}@{wi}.{k}"}
+            if v['w'] > 5 or not plausible(letters, v):
+                good = False; continue
+            out['pieces'].append((letters, v))
+        if good and len(w) >= 2:
+            out['words'].append((w, {'s': norm(gs, gs[0].x0, xh, base), 'w': (prev_end - gs[0].x0) / xh, 'src': f"{ln['id']}@{wi}"}))
+    return out
 
 
 def extent(v):
-    """oberste und unterste Stelle (y) eines Stücks"""
     ys = [p[1] for s in v['s'] for p in s]
     return min(ys), max(ys)
 
 
-def compose_ref(key, singles, gap):
-    """Bezugsbild für ein Paar/Wort: die typischen Einzelbuchstaben nebeneinander"""
+def plausible(key, v):
+    top, bot = extent(v)
+    h, w = bot - top, v['w']
+    if len(key) > 1:
+        if not (-3.4 <= top <= -0.5 and -0.4 <= bot <= 2.2) or w < 0.75 * exp_w(key):
+            return False
+        if any(c in ASC for c in key) and top >= -1.05:
+            return False
+        if any(c in DESC for c in key) and bot <= 0.25:
+            return False
+        return True
+    c = key
+    if not (0.02 <= w <= 4):
+        return False
+    rng = lambda t0, t1, b0, b1: t0 <= top <= t1 and b0 <= bot <= b1
+    if c in XH_CHARS: return rng(-1.6, -0.55, -0.35, 0.45)
+    if c == 'i': return rng(-2.4, -0.8, -0.35, 0.45)
+    if c == 'j': return rng(-2.4, -0.6, 0.25, 2.2)
+    if c in 'äöü': return rng(-2.6, -1.0, -0.35, 0.45)
+    if c in 'gpqy': return rng(-1.7, -0.45, 0.25, 2.2)
+    if c == 'f': return rng(-3.4, -2.0, -0.35, 2.2)
+    if c in 'bdhkltß': return rng(-3.4, -1.05, -0.35, 0.6)
+    if c in UPPER_DIGIT: return rng(-3.4, -0.95, -0.4, 0.6)
+    if c in '.,:;': return h < 1.3 and -0.5 <= bot <= 1.0
+    if c in '-–': return h < 0.6 and -1.2 <= top <= -0.1
+    return True
+
+
+# ---------------- 6. Modell ----------------
+def raster(v, cols=10, rows=16):
+    """Belegungsraster: x relativ zur Breite, y fest von -2,4 bis +1,2 x-Höhen; Mitte 1, Nachbarn 0,3"""
+    g = [0.0] * (cols * rows)
+    w = max(v['w'], 0.05)
+    for s in v['s']:
+        seq = s if len(s) > 1 else s * 2
+        for a, b in zip(seq, seq[1:]):
+            n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.05))
+            for k in range(n + 1):
+                x = a[0] + (b[0] - a[0]) * k / n; y = a[1] + (b[1] - a[1]) * k / n
+                cx = min(cols - 1, max(0, int(x / w * cols))); cy = min(rows - 1, max(0, int((y + 2.4) / 3.6 * rows)))
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        xx, yy = cx + dx, cy + dy
+                        if 0 <= xx < cols and 0 <= yy < rows:
+                            i = yy * cols + xx
+                            g[i] = max(g[i], 1.0 if dx == dy == 0 else 0.3)
+    return g
+
+
+def cos(a, b):
+    num = sum(x * y for x, y in zip(a, b))
+    den = math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
+    return num / den if den else 0.0
+
+
+def without_outliers(vs):
+    if len(vs) < 3:
+        return vs
+    ex = [extent(v) for v in vs]
+    mw, mt, mb = st.median(v['w'] for v in vs), st.median(e[0] for e in ex), st.median(e[1] for e in ex)
+    mh = mb - mt
+    return [v for v, e in zip(vs, ex)
+            if abs(v['w'] - mw) <= 0.45 * mw + 0.1 and abs(e[0] - mt) <= 0.3 * mh + 0.15 and abs(e[1] - mb) <= 0.3 * mh + 0.15]
+
+
+def form_true(vs):
+    """nur Varianten, die dem Medoid (typischsten Exemplar) ähneln; typischste zuerst"""
+    if len(vs) < 3:
+        return vs
+    rs = [raster(v) for v in vs]
+    sims = [[cos(a, b) for b in rs] for a in rs]
+    med = max(range(len(vs)), key=lambda i: sum(sims[i]))
+    order = sorted(range(len(vs)), key=lambda i: -sims[med][i])
+    return [vs[i] for i in order if sims[med][i] >= 0.45]
+
+
+SK = skelett.load()
+SRC = {}
+
+
+def skeleton_ref(key):
     x, strokes = 0.0, []
-    for ch in key:
-        v = singles.get(ch) or singles.get(ch.swapcase())
-        if not v:
+    for c in key:
+        g = SK.get(c)
+        if not g:
             return None
-        strokes += [[[p[0] + x, p[1]] for p in s] for s in v['s']]
-        x += v['w'] + gap
-    return {'s': strokes, 'w': x - gap}
+        strokes += [[[p[0] + x, p[1], p[2]] for p in s] for s in g['s']]
+        x += g['w'] + 0.25
+    return {'s': strokes, 'w': x - 0.25}
 
 
-def consistent(groups, singles, gap, limit, min_keep):
-    """Mehrbuchstabige Stücke prüfen: Breite und grobes Aussehen müssen zu den eigenen Einzelbuchstaben passen.
-    Fängt falsch zerlegte Stücke ab (z. B. ein „G“, das als „st“ eingeordnet war, oder ein „e“ als „ie“)."""
-    out, dd = {}, {}
-    for k, vs in groups.items():
-        ref = compose_ref(k, singles, gap)
-        if not ref:
-            continue
-        cols = 8 * len(k)
-        R = raster(ref, 14, cols)
-        rt, rb = extent(ref)
-        dots = sum(1 for ch in k if ch in 'ijäöü')
-        ok = lambda v: (len(v['s']) >= 1 + dots and abs(extent(v)[0] - rt) <= 0.35 and abs(extent(v)[1] - rb) <= 0.35)
-        dd[k] = [(v, dist(raster(v, 14, cols), R) / len(k), v['w'] / max(ref['w'], 0.05)) for v in vs if ok(v)]
-    allD = sorted(d for arr in dd.values() for _, d, _ in arr)
-    if not allD:
-        return out
-    lim = limit * allD[len(allD) // 2]
-    for k, arr in dd.items():
-        good = [v for v, d, r in arr if d <= lim and 0.75 <= r <= 1.35]
-        if len(good) >= min_keep:
-            out[k] = good
+def skeleton_like(key, vs):
+    ref = skeleton_ref(key)
+    if not ref:
+        return vs
+    r = raster(ref)
+    return [v for v in vs if (len(key) == 1 and v['w'] < 0.45) or cos(raster(v), r) >= 0.3]
+
+
+def without_strangers(lib):
+    """Variante raus, wenn sie dem Vorbild eines anderen Zeichens deutlich ähnlicher ist als ihren Geschwistern"""
+    protos = {k: raster(vs[0]) for k, vs in lib.items() if len(k) == 1 and len(vs) >= 5}
+    out = {}
+    for k, vs in lib.items():
+        if len(k) != 1 or len(vs) < 2:
+            out[k] = vs; continue
+        rs = [raster(v) for v in vs]
+        keep = []
+        for i, r in enumerate(rs):
+            own = st.mean(cos(r, q) for j, q in enumerate(rs) if j != i)
+            if not any(o != k and cos(r, p) >= 0.88 and cos(r, p) > own + 0.1 for o, p in protos.items()):
+                keep.append(vs[i])
+        out[k] = keep
     return out
 
 
-def thin(strokes, step=0.05):
-    """Punkte ausdünnen (Mindestabstand in x-Höhen) und runden: kleinere Datei, gleiches Aussehen"""
+def thin(v, step=0.04):
     out = []
-    for s in strokes:
+    for s in v['s']:
         keep = [s[0]]
         for p in s[1:-1]:
             if math.hypot(p[0] - keep[-1][0], p[1] - keep[-1][1]) >= step:
                 keep.append(p)
         if len(s) > 1:
             keep.append(s[-1])
-        out.append([[round(p[0], 2), round(p[1], 2), round(p[2], 1)] for p in keep])
-    return out
-
-
-def calibrate(lines):
-    """Verhältnis Blockhöhe/x-Höhe auf Zeilen bestimmen, die genug einzelne x-Höhen-Buchstaben haben."""
-    global XH_RATIO
-    r = []
-    for ln in lines:
-        words = ln['text'].split()
-        g = split_words(clusters(ln['strokes']), len(words))
-        if not g:
-            continue
-        hs = [c['y1'] - c['y0'] for w, gg in zip(words, g) if len(gg) == len(w) for ch, c in zip(w, gg) if ch in XH_CHARS]
-        if len(hs) >= 3:
-            r.append(st.median(c['y1'] - c['y0'] for gg in g for c in gg) / st.median(hs))
-    if r:
-        XH_RATIO = st.median(r)
+        out.append([[round(p[0], 3), round(p[1], 3), round(p[2], 2)] for p in keep])
+    r = {'s': out, 'w': round(v['w'], 3)}
+    if v.get('g') is not None:
+        r['g'] = round(v['g'], 3)
+    return r
 
 
 def build(lines):
-    calibrate(lines)
-    # Durchgang 1: einfache Wörter (Blockzahl = Buchstabenzahl) → typische Breite je Buchstabe
-    widths = {}
-    prepared = []
+    raw, words, gaps, spaces, xhs, pres = {}, {}, [], [], [], []
+    stats = {'lines': len(lines), 'learned': 0}
     for ln in lines:
-        words = ln['text'].split()
-        cl = clusters(ln['strokes'])
-        groups = split_words(cl, len(words))
-        if not groups:
+        r = learn_line(ln)
+        if not r:
             continue
-        base, xh = line_metrics(groups, words)
-        if not xh or xh <= 0:
-            continue
-        prepared.append((ln, words, groups, base, xh))
-        for w, g in zip(words, groups):
-            if len(g) == len(w):
-                for ch, c in zip(w, g):
-                    widths.setdefault(ch, []).append((c['x1'] - c['x0']) / xh)
-    cw = {ch: st.median(v) for ch, v in widths.items() if len(v) >= 3}
-    # Zeilenabstand der Vorlage (für die Größe in der App): Abstand der Grundlinien benachbarter Zeilen
-    pitch = []
-    byPage = {}
-    for ln, words, groups, base, xh in prepared:
-        pg, n = ln['id'].rsplit(':', 1)
-        byPage.setdefault(pg, []).append((int(n), base, xh))
-    for pg, arr in byPage.items():
-        arr.sort()
-        for (n1, b1, x1), (n2, b2, x2) in zip(arr, arr[1:]):
-            if n2 == n1 + 1 and b2 > b1:
-                pitch.append((b2 - b1) / ((x1 + x2) / 2))
-    # Durchgang 2: alle Wörter zuordnen
-    glyphs, words_out, gaps, spaces = {}, {}, [], []
-    stats = {'lines': len(prepared), 'words': 0, 'aligned': 0}
-    for ln, words, groups, base, xh in prepared:
-        for wi, (w, g) in enumerate(zip(words, groups)):
-            stats['words'] += 1
-            if wi > 0:
-                spaces.append((g[0]['x0'] - groups[wi - 1][-1]['x1']) / xh)
-            al, cost = align(w, g, cw, xh)
-            if not al or cost > COST_MAX:
-                continue
-            stats['aligned'] += 1
-            x0 = g[0]['x0']
-            wv = {'s': norm_strokes(g, x0, base, xh), 'w': round((g[-1]['x1'] - x0) / xh, 3), 'cost': cost}
-            if len(w) >= 2:
-                words_out.setdefault(w, []).append(wv)
-            prev = None
-            for letters, blocks in al:
-                bx0 = blocks[0]['x0']
-                if prev is not None:
-                    gaps.append((bx0 - prev) / xh)
-                prev = blocks[-1]['x1']
-                glyphs.setdefault(letters, []).append({'s': norm_strokes(blocks, bx0, base, xh),
-                                                       'w': round((blocks[-1]['x1'] - bx0) / xh, 3), 'cost': cost})
-    gap = st.median([g for g in gaps if -0.3 < g < 1.0])
-    singles = {k: typical([v for v in vs if grounded(k, v)] or vs, MAX_VAR) for k, vs in glyphs.items() if len(k) == 1}
-    medoid = {k: vs[0] for k, vs in singles.items() if vs}
-    multi = {k: typical(vs, MAX_VAR) for k, vs in glyphs.items() if len(k) > 1 and len(vs) >= 2}
-    multi = consistent(multi, medoid, gap, 1.3, 2)
-    wordsel = consistent({k: typical(vs, MAX_WORD_VAR) for k, vs in words_out.items()}, medoid, gap, 1.4, 1)
-    stats['dropped_pairs'] = sum(1 for k, vs in glyphs.items() if len(k) > 1 and len(vs) >= 2) - len(multi)
-    pack = lambda vs: [{'s': thin(v['s']), 'w': v['w']} for v in vs]
-    out_g = {k: pack(vs) for k, vs in list(singles.items()) + list(multi.items())}
-    out_w = {k: pack(vs) for k, vs in wordsel.items()}
+        stats['learned'] += 1
+        xhs.append(r['xh']); gaps += r['gaps']; spaces += [s for s in r['spaces'] if 0.3 <= s <= 4]
+        for k, v in r['pieces']:
+            raw.setdefault(k, []).append(v)
+            pres += [p[2] for s in v['s'] for p in s]
+        for w, v in r['words']:
+            words.setdefault(w, []).append(v)
+    excl = {}
+    xp = os.path.join(ROOT, 'ausschluss.json')
+    if os.path.exists(xp):
+        excl = json.load(open(xp, encoding='utf-8'))
+    drop = lambda k, v: excl.get(k) == '*' or v.get('src') in (excl.get(k) or [])
+    raw = {k: [v for v in vs if not drop(k, v)] for k, vs in raw.items()}
+    words = {k: [v for v in vs if not drop('#' + k, v)] for k, vs in words.items()}
+    lib = {}
+    for k, vs in raw.items():
+        vs = skeleton_like(k, form_true(without_outliers(vs)))
+        if vs and (len(k) == 1 or len(vs) >= 2):
+            lib[k] = vs
+    lib = without_strangers(lib)
+    lib = {k: vs[:MAX_VAR] for k, vs in lib.items() if vs and (len(k) == 1 or len(vs) >= 2)}
+    # ganze Wörter (Zusatz zur Anleitung): nur, wenn Breite und grobes Aussehen zu den eigenen Einzelbuchstaben
+    # passen; fängt falsch abgegrenzte Wörter ab (z. B. „Da“, das in Wahrheit „ist“ war)
+    g0 = st.median(gaps) if gaps else 0.25
+
+    def word_ok(w, v):
+        x, S = 0.0, []
+        for c in w:
+            if c not in lib:
+                return False
+            u = lib[c][0]
+            S += [[[p[0] + x, p[1], p[2]] for p in s] for s in u['s']]; x += u['w'] + g0
+        ref = {'s': S, 'w': x - g0}
+        n = 6 * len(w)
+        return 0.7 <= v['w'] / max(ref['w'], 0.05) <= 1.4 and cos(raster(v, n), raster(ref, n)) >= 0.6
+
+    wl = {}
+    for w, vs in words.items():
+        vs = form_true(without_outliers([v for v in vs if word_ok(w, v)]))
+        if vs:
+            wl[w] = vs[:MAX_WORD_VAR]
+    # Herkunft je Variante für die Sichtprüfung (nur lokal, nicht in der .hwb)
+    SRC.clear()
+    SRC.update({k: [v.get('src') for v in vs] for k, vs in lib.items()})
+    SRC.update({'#' + k: [v.get('src') for v in vs] for k, vs in wl.items()})
+    lib = {k: [thin(v) for v in vs] for k, vs in lib.items()}
+    wl = {k: [thin(v) for v in vs] for k, vs in wl.items()}
+    stats['pieces'] = sum(len(v) for v in raw.values())
     meta = {
-        'v': 1, 'kind': 'glyphs',
-        'gap': round(gap, 3),
-        'space': round(st.median([s for s in spaces if 0.2 < s < 3]), 3),
-        'pitch': round(st.median(pitch), 3) if pitch else 3.2,   # Zeilenabstand in x-Höhen
+        'v': 2, 'kind': 'glyphs',
+        'gap': round(st.median(gaps), 3) if gaps else 0.25,
+        'space': round(st.median(spaces), 3) if spaces else 1.0,
+        'xhPage': round(st.median(xhs) * PT_TO_PAGE, 3),      # typische x-Höhe in Seiteneinheiten der App
+        'pressure': round(st.median(pres), 3) if pres else 0.8,
         'stats': stats,
     }
-    return meta, out_g, out_w
+    return meta, lib, wl
 
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     out = args[0] if args else 'meine-buchstaben.hwb'
-    extra = None
-    if '--ocr' in sys.argv:
-        ocrf = os.path.join(ROOT, 'ocr_zeilen.json')
-        extra = json.load(open(ocrf, encoding='utf-8')) if os.path.exists(ocrf) else None
-    lines = load_lines(extra)
-    meta, glyphs, words = build(lines)
+    meta, glyphs, words = build(load_lines())
     singles = sorted((k for k in glyphs if len(k) == 1), key=lambda k: -len(glyphs[k]))
-    print('Blockhöhe/x-Höhe:', round(XH_RATIO, 2))
-    print('Zeilen:', len(lines), '| genutzt:', meta['stats'])
+    print('Zeilen:', meta['stats'])
     print('Einzelzeichen:', len(singles), ' '.join(f'{k}:{len(glyphs[k])}' for k in singles))
-    print('Paare/Silben:', sum(1 for k in glyphs if len(k) > 1), '| ganze Wörter:', len(words))
-    print('Abstand Buchstaben/Wörter/Zeilen (x-Höhen):', meta['gap'], meta['space'], meta['pitch'])
-    data = {'meta': meta, 'glyphs': glyphs, 'words': words}
+    print('Verbunden:', ' '.join(f'{k}:{len(v)}' for k, v in glyphs.items() if len(k) > 1))
+    print('ganze Wörter:', len(words))
+    print('Lücke, Wortabstand, x-Höhe (Seite), Druck:', meta['gap'], meta['space'], meta['xhPage'], meta['pressure'])
     with open(out, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+        json.dump({'meta': meta, 'glyphs': glyphs, 'words': words}, f, ensure_ascii=False, separators=(',', ':'))
     print(out, round(os.path.getsize(out) / 1e6, 2), 'MB')
+    json.dump(SRC, open(os.path.join(ROOT, 'buchstaben_herkunft.json'), 'w', encoding='utf-8'), ensure_ascii=False)
 
 
 if __name__ == '__main__':

@@ -47,7 +47,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-07a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-07b';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2344,6 +2344,15 @@
       const after = sel.map((s) => ({ ...s, pts: s.pts.map((q) => q.slice()) }));
       pushAction({ type: 'replace', before, after });
       page.render();
+    } else if (act === 'thin' || act === 'thick') {
+      const ink = sel.filter((s) => !s.type);
+      if (!ink.length) return;
+      const f = act === 'thick' ? 1.25 : 1 / 1.25;
+      const before = ink.map((s) => ({ ...s, pts: s.pts.map((q) => q.slice()) }));
+      ink.forEach((s) => { s.width = Math.max(0.2, Math.min(30, +(s.width * f).toFixed(3))); s.bounds = Ink.strokeBounds(s); });
+      const after = ink.map((s) => ({ ...s, pts: s.pts.map((q) => q.slice()) }));
+      pushAction({ type: 'replace', before, after });
+      page.render();
     }
   }
 
@@ -3270,14 +3279,33 @@
     if (state.settings.writer === 'ai') return false;
     await loadGlyphs();
     if (!Glyphs.ready()) showStatus('Keine Buchstaben-Datei geladen (Einstellungen), schreibe mit KI', 3500);
+    else try { await Glyphs.loadSkeleton(); } catch (e) { console.warn('Ersatzschrift', e); }
     return Glyphs.ready();
   }
 
+  // eigener Schreibdruck: Median der letzten 300 Striche dieser Notiz (mind. 50, sonst 0,5)
+  function ownPressure() {
+    const vals = [];
+    for (let i = page.strokes.length - 1; i >= 0 && vals.length < 300; i--) {
+      const s = page.strokes[i];
+      if (s.type || !s.pts || s.pts.length < 2) continue;
+      vals.push(s.pts.reduce((a, q) => a + (q[2] ?? 0.5), 0) / s.pts.length);
+    }
+    if (vals.length < 50) return 0.5;
+    vals.sort((a, b) => a - b);
+    return vals[vals.length >> 1];
+  }
+
+  const MAX_TEXT = 20000, MAX_PAGES = 40;
   // Text sofort aus eigenen Buchstaben setzen; gibt die neuen Striche zurück
   function glyphStrokes(text, at, right, ink) {
-    const lines = Glyphs.layout(text, { x: at.x, y: at.y, right, lineSpacing: state.settings.lineSpacing, next: nextLineY });
+    text = TextPrep.prepare(text);
+    if (text.length > MAX_TEXT) { text = text.slice(0, MAX_TEXT); showStatus(`Nur die ersten ${MAX_TEXT} Zeichen`, 3000); }
+    const ls = state.settings.lineSpacing, lastPage = pageOf(at.y) + MAX_PAGES - 1;
+    const lines = Glyphs.layout(text, { x: at.x, y: at.y, right, lineSpacing: ls, xh: Glyphs.xHeight(ls), pressure: ownPressure(), next: nextLineY });
     const out = [];
     for (const ln of lines) {
+      if (pageOf(ln.y) > lastPage) { showStatus(`Text nach ${MAX_PAGES} Seiten abgeschnitten`, 3000); break; }
       for (const pts of ln.strokes) {
         if (!pts.length) continue;
         const st = { id: uid(), pts: pts.map((p) => [+p[0].toFixed(2), +p[1].toFixed(2), +p[2].toFixed(2)]), color: ink.color, width: ink.width };
@@ -3287,6 +3315,24 @@
     }
     return out;
   }
+  // nach dem Setzen: neue Seiten kariert anlegen (ohne den Rückgängig-Verlauf zu leeren) und Ergebnis als Lasso-Auswahl zeigen
+  function afterGlyphs(strokes) {
+    const n = currentNote();
+    const before = n.pages || 1, now = pageCount();
+    if (now > before) {
+      for (let i = before; i < now; i++) {
+        const t = tplOf(n, i);
+        if (!t || t.kind !== 'grid' || t.color !== '#FFFFFF') { n.templates = n.templates || {}; n.templates[i] = GRID_TPL(); }
+      }
+      // n.pages bleibt: die Seitenzahl folgt dem Inhalt, nach Rückgängig verschwinden die leeren Seiten wieder
+    }
+    if (!strokes.length) { page.render(); return; }
+    setTool('lasso');
+    page.sel = new Set(strokes.map((s) => s.id));
+    page.render();
+    const b = page.selBounds();
+    if (b) selectionMenu(page.toClient(b.x0, b.y1));
+  }
 
   async function writeText(text, at) {
     if (await useGlyphs()) {
@@ -3295,7 +3341,7 @@
       page.marker = null;
       page.strokes.push(...all);
       if (all.length) pushAction({ type: 'add', strokes: all });
-      page.render();
+      afterGlyphs(all);
       showStatus(`Fertig (${Math.max(1, Math.round(performance.now() - t0))} ms)`, 1500);
       return;
     }
@@ -3345,7 +3391,7 @@
         removed.push(it); added.push(...st);
       }
       pushAction({ type: 'swap', removed, added });
-      page.render();
+      afterGlyphs(added);
       scheduleSave();
       showStatus('In Handschrift umgewandelt', 1500);
       handBusy = false;
