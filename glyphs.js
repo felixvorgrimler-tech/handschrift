@@ -88,10 +88,11 @@ const Glyphs = (() => {
     const keys = Object.keys(lib.glyphs);
     return { chars: keys.filter((k) => k.length === 1).length, pieces: keys.filter((k) => k.length > 1).length, words: Object.keys(lib.words || {}).length };
   }
-  // x-Höhe in Seiteneinheiten: gelernte Größe, auf 28–45 % des Zeilenabstands begrenzt
+  // x-Höhe in Seiteneinheiten: eigene gelernte Größe, auf 20–45 % des Zeilenabstands begrenzt
+  // (Anleitung: ab 28 %; gesenkt, damit die eigene, etwas kleinere Schrift unverändert bleibt)
   function xHeight(lineSpacing) {
     const own = lib.meta.xhPage || lineSpacing * 0.3;
-    return Math.min(0.45 * lineSpacing, Math.max(0.28 * lineSpacing, own));
+    return Math.min(0.45 * lineSpacing, Math.max(0.2 * lineSpacing, own));
   }
 
   function pick(key) {
