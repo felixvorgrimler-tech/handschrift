@@ -1,0 +1,2 @@
+*.sh text eol=lf
+bruecke/*.mjs text eol=lf
