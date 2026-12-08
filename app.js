@@ -47,7 +47,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-08d';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-08e';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2749,15 +2749,25 @@
     const b = await Store.get('bridge');
     return b && b.url && b.key ? b : null;
   }
-  async function bridgeAsk(b, payload) {
-    let r;
+  // Tailscale-Adressen (100.x) zählen für Chrome als lokales Netzwerk: dafür braucht die Seite die
+  // Berechtigung „Lokales Netzwerk“ (Chrome fragt beim ersten Zugriff). Ohne sie schlägt fetch einfach fehl.
+  async function bridgeFetch(b, path, opts = {}) {
     try {
-      r = await fetch(b.url.replace(/\/+$/, '') + '/frage', {
-        method: 'POST', headers: { Authorization: 'Bearer ' + b.key, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-      });
+      return await fetch(b.url.replace(/\/+$/, '') + path, { ...opts, targetAddressSpace: 'local' });
     } catch (e) {
-      throw new Error('Heimserver nicht erreichbar (aus, oder Tailscale auf dem Tablet nicht verbunden?).');
+      let st = '';
+      try { st = (await navigator.permissions.query({ name: 'local-network-access' })).state; } catch {}
+      if (st === 'denied') throw new Error('Chrome blockiert den Zugriff aufs lokale Netzwerk. Bitte erlauben: '
+        + 'Chrome → Einstellungen → Website-Einstellungen → „Lokales Netzwerk“ (bzw. Schloss-Symbol neben der Adresse) '
+        + '→ ' + location.host + ' zulassen, dann App neu laden.');
+      throw new Error('Heimserver nicht erreichbar (Server aus, Tailscale auf dem Tablet nicht verbunden, '
+        + 'oder Zugriff aufs lokale Netzwerk nicht erlaubt?).');
     }
+  }
+  async function bridgeAsk(b, payload) {
+    const r = await bridgeFetch(b, '/frage', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + b.key, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
     const j = await r.json().catch(() => ({}));
     if (r.status === 401) throw new Error('Der Heimserver kennt den Schlüssel nicht. Bitte in den Einstellungen prüfen.');
     if (!r.ok) throw new Error('Fehler vom Heimserver: ' + (j.error || r.status));
@@ -4487,9 +4497,9 @@
       if (!b) { $('bridgeInfo').textContent = 'Bitte Adresse und Schlüssel eintragen.'; return; }
       $('bridgeInfo').textContent = 'Prüfe …';
       try {
-        const r = await fetch(b.url.replace(/\/+$/, '') + '/ping', { headers: { Authorization: 'Bearer ' + b.key } });
+        const r = await bridgeFetch(b, '/ping', { headers: { Authorization: 'Bearer ' + b.key } });
         $('bridgeInfo').textContent = r.ok ? 'Verbunden ✓ – Claude läuft jetzt über dein Abo.' : r.status === 401 ? 'Schlüssel falsch.' : 'Fehler ' + r.status;
-      } catch (e) { $('bridgeInfo').textContent = 'Nicht erreichbar (Server aus oder Tailscale nicht verbunden?).'; }
+      } catch (e) { $('bridgeInfo').textContent = e.message; }
     };
     $('setClaudeKey').onchange = async () => {
       const k = $('setClaudeKey').value.trim();
