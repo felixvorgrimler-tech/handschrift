@@ -47,7 +47,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-08b';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-08c';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2850,7 +2850,7 @@
     const tw = 240, th = Math.round(tw * cv.height / cv.width);
     const t = document.createElement('canvas'); t.width = tw; t.height = Math.min(th, 360);
     t.getContext('2d').drawImage(cv, 0, 0, tw, th);
-    return { note: state.noteId, x0, y0, x1, y1, jpeg: cv.toDataURL('image/jpeg', 0.9).split(',')[1], thumb: t.toDataURL('image/jpeg', 0.8) };
+    return { note: state.noteId, x0, y0, x1, y1, k, pw: cv.width, ph: cv.height, jpeg: cv.toDataURL('image/jpeg', 0.9).split(',')[1], thumb: t.toDataURL('image/jpeg', 0.8) };
   }
 
   async function aiLassoDone(poly, client) {
@@ -2860,17 +2860,144 @@
     const box = $('aiBox');
     $('aiThumb').src = area.thumb;
     $('aiInput').value = '';
+    $('aiHand').checked = state.settings.aiHand !== false;
     box.hidden = false;
     const r = box.getBoundingClientRect();
     box.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, client[0] - r.width / 2)) + 'px';
     const below = page.toClient(area.x0, area.y1)[1] + 10;
     box.style.top = Math.max(8, below + r.height < window.innerHeight - 8 ? below : page.toClient(area.x0, area.y0)[1] - r.height - 10) + 'px';
   }
+
+  // KI-Lasso, Standard: Claude löst und sagt, WO jede Antwort hingehört (Pixel im Ausschnitt);
+  // die App schreibt sie dort in eigener Handschrift hin (Lücken, hinter „=“, unter die Aufgabe)
+  const FILL_TOOL = {
+    name: 'antworten_eintragen',
+    description: 'Trägt die Antworten handschriftlich auf die Seite ein, jeweils an der Stelle im Bild, wo sie hingehören.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        erklaerung: { type: 'string', description: 'Sehr kurze Rückmeldung für den Schüler (1–3 Sätze), z. B. was gelöst wurde.' },
+        eintraege: {
+          type: 'array',
+          description: 'Ein Eintrag je Stelle (jede Lücke, jedes Antwortfeld einzeln), in Lesereihenfolge.',
+          items: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', description: 'Was dort hingeschrieben wird (nur die Antwort, ohne Wiederholung der Aufgabe).' },
+              x: { type: 'number', description: 'Pixel von links im Bild, wo der Text beginnt.' },
+              y: { type: 'number', description: 'Pixel von oben: Grundlinie, auf der der Text steht (bei einer Lücke: die Unterstrich-Linie bzw. die Grundlinie des umgebenden Textes). Darf größer als die Bildhöhe sein, wenn die Antwort unter die Aufgabe gehört.' },
+              breite: { type: 'number', description: 'Verfügbare Breite in Pixeln (z. B. Länge der Lücke). Weglassen, wenn bis zum rechten Rand Platz ist.' },
+              schrifthoehe: { type: 'number', description: 'Höhe eines kleinen x im umgebenden gedruckten oder geschriebenen Text, in Pixeln (für passende Größe).' },
+            },
+            required: ['text', 'x', 'y'],
+          },
+        },
+      },
+      required: ['erklaerung', 'eintraege'],
+    },
+  };
+
+  async function claudeFill(area, q) {
+    if (claudeBusy) return;
+    const key = await Store.get('claudeKey');
+    if (!key) { claudeBubble('info', 'Bitte zuerst in den Einstellungen unter „Claude fragen“ deinen Claude-API-Schlüssel eintragen.'); return; }
+    if (!(await useGlyphs())) { claudeBubble('info', 'Zum Eintragen in deiner Handschrift bitte in den Einstellungen deine Buchstaben-Datei laden.'); return; }
+    claudeBusy = true;
+    $('claudeSend').disabled = true;
+    const mine = claudeBubble('user', q || 'Aufgabe lösen und eintragen');
+    const im = document.createElement('img'); im.src = area.thumb; im.className = 'cthumb'; mine.prepend(im);
+    const out = claudeBubble('assistant', 'Claude löst die Aufgabe …');
+    try {
+      const { default: Anthropic, AuthenticationError, RateLimitError, APIConnectionError, APIError } = await import(new URL('lib/anthropic/sdk.mjs', location.href).href);
+      const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+      const task = (q ? `Aufgabe des Schülers: ${q}\n\n` : 'Löse die Aufgabe(n) auf diesem Ausschnitt.\n\n')
+        + `Das Bild ist ${area.pw} × ${area.ph} Pixel groß. Trage jede Antwort mit dem Werkzeug genau dort ein, wo sie hingehört: `
+        + 'bei Lückentext in die jeweilige Lücke (jede Lücke ein eigener Eintrag), bei Rechnungen hinter das „=“, '
+        + 'bei Fragen in die Antwortzeilen bzw. in den freien Platz unter der Aufgabe. Gibt es im Bild keinen Platz, '
+        + `setze y knapp unter das Bild (größer als ${area.ph}). Schreibe Formeln mit Unicode (x², √, π, ·), nicht LaTeX. `
+        + 'Antworte knapp wie ein Schüler im Heft, ohne Lösungsweg-Romane.';
+      let msg;
+      try {
+        const stream = client.beta.messages.stream({
+          model: 'claude-opus-5-5',
+          max_tokens: 16000,
+          betas: ['server-side-fallback-2026-07-01'],
+          fallbacks: 'default',
+          system: 'Du hilfst einem Schüler, Aufgaben in seinen Notizen zu lösen (Arbeitsblätter, Schulbuchseiten, eigene Mitschriften). '
+            + 'Die Lösungen werden automatisch in seiner Handschrift an die angegebenen Stellen geschrieben; die Positionen müssen deshalb genau sein.',
+          tools: [FILL_TOOL],
+          tool_choice: { type: 'tool', name: FILL_TOOL.name },
+          messages: [{ role: 'user', content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: area.jpeg } },
+            { type: 'text', text: task },
+          ] }],
+        });
+        msg = await stream.finalMessage();
+      } catch (e) {
+        if (e instanceof AuthenticationError) out.textContent = 'Der API-Schlüssel wurde nicht akzeptiert. Bitte in den Einstellungen prüfen.';
+        else if (e instanceof RateLimitError) out.textContent = 'Zu viele Anfragen gerade, bitte kurz warten und nochmal versuchen.';
+        else if (e instanceof APIConnectionError) out.textContent = 'Keine Verbindung zu Claude (offline?).';
+        else if (e instanceof APIError) out.textContent = `Fehler von Claude (${e.status}): ${e.message}`;
+        else throw e;
+        out.className = 'cmsg info';
+        return;
+      }
+      const use = msg.content.find((b) => b.type === 'tool_use');
+      if (msg.stop_reason === 'refusal' || !use) { out.textContent = '(Claude hat keine Antwort zum Eintragen geliefert.)'; out.className = 'cmsg info'; return; }
+      const items = Array.isArray(use.input.eintraege) ? use.input.eintraege : [];
+      const added = placeAnswers(area, items);
+      const list = items.map((it) => '• ' + it.text).join('\n');
+      out.textContent = (use.input.erklaerung || '') + (list ? '\n\n' + list : '');
+      if (added.length) showStatus('In deiner Handschrift eingetragen (Rückgängig entfernt es)', 2500);
+    } catch (e) {
+      console.error(e);
+      out.textContent = 'Fehler: ' + e.message;
+      out.className = 'cmsg info';
+    } finally {
+      claudeBusy = false;
+      $('claudeSend').disabled = false;
+    }
+  }
+
+  // Einträge (Pixel im Ausschnitt) → Seite, in eigener Handschrift; ein Schritt zum Rückgängigmachen
+  function placeAnswers(area, items) {
+    const ls = state.settings.lineSpacing, baseXh = Glyphs.xHeight(ls);
+    const ink = { color: state.pens.ball.color, width: state.pens.ball.width };
+    const all = [];
+    for (const it of items) {
+      const text = String(it.text || '').trim();
+      if (!text || !isFinite(it.x) || !isFinite(it.y)) continue;
+      const x = area.x0 + it.x / area.k, y = area.y0 + it.y / area.k;
+      // Größe: wie der umgebende Text (x-Höhe), aber in vernünftigen Grenzen um die eigene Größe
+      let xh = isFinite(it.schrifthoehe) && it.schrifthoehe > 0 ? it.schrifthoehe / area.k : baseXh;
+      xh = Math.min(baseXh * 1.4, Math.max(baseXh * 0.6, xh));
+      const gap = isFinite(it.breite) && it.breite > 0 ? it.breite / area.k : 0;
+      const right = gap ? x + gap : rightEdge();
+      // Lücke: auf eine Zeile verkleinern statt umbrechen
+      if (gap && !text.includes('\n')) {
+        const test = glyphStrokes(text, { x, y }, 1e6, ink, { xh });
+        const wTxt = test.reduce((m, st) => Math.max(m, st.bounds.x1), x) - x;
+        if (wTxt > gap) xh = Math.max(baseXh * 0.55, xh * gap / wTxt);
+      }
+      const step = Math.max(ls, xh * 3.6);
+      const st = glyphStrokes(text, { x, y }, gap && !text.includes('\n') ? 1e6 : right, ink, { xh, next: (yy) => yy + step });
+      all.push(...st);
+    }
+    if (!all.length) return all;
+    page.strokes.push(...all);
+    pushAction({ type: 'add', strokes: all });
+    afterGlyphs(all);
+    return all;
+  }
+
   function aiSend() {
     if (!aiArea) return;
     const q = $('aiInput').value.trim();
     $('aiBox').hidden = true;
     toggleClaude(true);
+    const hand = $('aiHand').checked;
+    if (hand !== (state.settings.aiHand !== false)) { state.settings.aiHand = hand; saveSettings(); }
+    if (hand) { claudeFill(aiArea, q); return; }
     claudeSend({
       text: q || 'Löse die Aufgabe auf diesem Ausschnitt. Ist keine klare Aufgabe zu sehen, erkläre kurz, was zu sehen ist.',
       label: q || 'Aufgabe auf dem Ausschnitt lösen',
@@ -3543,11 +3670,11 @@
 
   const MAX_TEXT = 20000, MAX_PAGES = 40;
   // Text sofort aus eigenen Buchstaben setzen; gibt die neuen Striche zurück
-  function glyphStrokes(text, at, right, ink) {
+  function glyphStrokes(text, at, right, ink, o = {}) {
     text = TextPrep.prepare(text);
     if (text.length > MAX_TEXT) { text = text.slice(0, MAX_TEXT); showStatus(`Nur die ersten ${MAX_TEXT} Zeichen`, 3000); }
     const ls = state.settings.lineSpacing, lastPage = pageOf(at.y) + MAX_PAGES - 1;
-    const lines = Glyphs.layout(text, { x: at.x, y: at.y, right, lineSpacing: ls, xh: Glyphs.xHeight(ls), pressure: ownPressure(), next: nextLineY });
+    const lines = Glyphs.layout(text, { x: at.x, y: at.y, right, lineSpacing: ls, xh: o.xh || Glyphs.xHeight(ls), pressure: ownPressure(), next: o.next || nextLineY });
     const out = [];
     for (const ln of lines) {
       if (pageOf(ln.y) > lastPage) { showStatus(`Text nach ${MAX_PAGES} Seiten abgeschnitten`, 3000); break; }

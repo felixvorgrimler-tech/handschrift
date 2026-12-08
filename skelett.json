@@ -1,5 +1,6 @@
 {
   "_info": "Einstrich-Ersatzschrift für Zeichen ohne eigene Probe. Raster: 20 Schritte pro x-Höhe, Grundlinie bei y=30, Oberkante Kleinbuchstaben 10, Großbuchstaben -12, Oberlängen -14, Unterlängen bis 48. Je Zeichen: [Breite, Pfad, Pfad, …]; Pfad = Startpunkt, dann Linienpunkte oder 'C c1x c1y c2x c2y x y' (Bézier).",
+  "_": [18, "0 33 18 33"],
   "a": [18, "14 14 C 10 8 2 10 2 21 C 2 32 11 33 14 24", "14 11 14 28 16 30"],
   "b": [17, "3 -14 3 30", "3 20 C 5 10 15 9 15 20 C 15 31 5 32 3 26"],
   "c": [15, "13 13 C 9 8 2 11 2 20 C 2 30 10 32 14 27"],

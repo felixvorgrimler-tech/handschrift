@@ -54,7 +54,7 @@ const Glyphs = (() => {
   function useSkeleton(data) {
     SK = {};
     for (const [ch, spec] of Object.entries(data)) {
-      if (ch.startsWith('_')) continue;
+      if (ch.length > 1 && ch.startsWith('_')) continue;   // _info
       SK[ch] = { w: spec[0] / 20, s: spec.slice(1).map(parsePath) };
     }
   }

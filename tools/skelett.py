@@ -36,7 +36,7 @@ def load():
     data = json.load(open(os.path.join(HERE, '..', 'skelett.json'), encoding='utf-8'))
     out = {}
     for ch, spec in data.items():
-        if ch.startswith('_'):
+        if len(ch) > 1 and ch.startswith('_'):   # _info
             continue
         out[ch] = {'w': spec[0] / 20, 's': [[[x, y, 0.5] for x, y in parse_path(p)] for p in spec[1:]]}
     return out
