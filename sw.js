@@ -1,5 +1,5 @@
 // Offline-Cache: App-Dateien und Modell einmal laden, danach ohne Internet nutzbar.
-const CACHE = 'handschrift-v46';
+const CACHE = 'handschrift-v47';
 const FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'engine.js', 'ink.js', 'glyphs.js', 'textprep.js', 'skelett.json', 'kern.wasm', 'ocr.js', 'notewise.js', 'backup.js', 'icon.svg', 'manifest.webmanifest',
   'model/meta.json', 'model/weights.bin', 'model/presets.json',
@@ -27,6 +27,9 @@ function isolate(r) {
 // Netz zuerst (damit Updates ankommen), sonst Cache
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
+  // fremde Adressen (z. B. Heimserver) nicht anfassen: sonst kann Chrome nicht nach „Lokales Netzwerk“ fragen
+  const host = new URL(e.request.url);
+  if (host.origin !== location.origin && host.hostname !== 'cdn.jsdelivr.net') return;
   // eigene Dateien immer beim Server nachfragen (no-cache), sonst mischt der Browser-Cache alte und neue Dateien
   const own = new URL(e.request.url).origin === location.origin;
   const req = own ? fetch(e.request.url, { cache: 'no-cache' }) : fetch(e.request);
