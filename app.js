@@ -47,7 +47,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-07c';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-08a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -751,8 +751,8 @@
       if (this.lassoPts && this.lassoPts.length > 1) {
         c.setTransform(s, 0, 0, s, -this.scrollX * s, -this.scrollY * s);
         c.setLineDash([6 / this.zoom, 5 / this.zoom]);
-        c.strokeStyle = '#2f6fe0'; c.lineWidth = 1.5 / this.zoom;
-        c.fillStyle = 'rgba(47, 111, 224, .06)';
+        c.strokeStyle = this.lassoAi ? '#8a3ffc' : '#2f6fe0'; c.lineWidth = (this.lassoAi ? 2.2 : 1.5) / this.zoom;
+        c.fillStyle = this.lassoAi ? 'rgba(138, 63, 252, .08)' : 'rgba(47, 111, 224, .06)';
         c.beginPath(); this.lassoPts.forEach((q, i) => (i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])));
         c.closePath(); c.fill(); c.stroke();
         c.setLineDash([]);
@@ -851,6 +851,14 @@
         if (hit) { this.toggleTape(hit); info.mode = 'none'; return; }
         info.mode = 'shape'; info.shapeKind = 'line';
         this.live = { id: uid(), pts: shapePoints('line', p, p), color: '#8fbce6', width: 16, sharp: true, tape: true };
+        return;
+      }
+      if (tool === 'ailasso' && !this.opts.fixedHeight) {
+        // KI-Lasso: Bereich umkreisen → Ausschnitt als Bild an Claude
+        if (this.sel) this.clearSelection();
+        info.mode = 'ailasso';
+        this.lassoAi = true;
+        this.lassoPts = [p];
         return;
       }
       if (tool === 'lasso' && !this.opts.fixedHeight) {
@@ -1115,7 +1123,7 @@
         this.schedulePresent();
         return;
       }
-      if (info.mode === 'lasso') {
+      if (info.mode === 'lasso' || info.mode === 'ailasso') {
         for (const ev of list) this.lassoPts.push(this.toUnits(ev));
         this.schedulePresent();
         return;
@@ -1182,6 +1190,13 @@
         return;
       }
       if (info.mode === 'ruler-move' || info.mode === 'ruler-rotate' || info.mode === 'none') return;
+      if (info.mode === 'ailasso') {
+        const poly = this.lassoPts;
+        this.lassoPts = null; this.lassoAi = false;
+        this.render();
+        if (!cancel && poly && poly.length > 3 && this.opts.onAiLasso) this.opts.onAiLasso(poly, [e.clientX, e.clientY]);
+        return;
+      }
       if (info.mode === 'lasso') {
         const poly = this.lassoPts;
         this.lassoPts = null;
@@ -2687,20 +2702,28 @@
   async function askClaude() {
     const q = $('claudeInput').value.trim();
     if (!q || claudeBusy) return;
+    $('claudeInput').value = '';
+    const withPage = $('claudeWithPage').checked;
+    const cur = Math.min(pageCount() - 1, pageOf(page.scrollY + page.visibleHeight() / page.zoom / 2));
+    await claudeSend({ text: q, label: withPage ? `${q}\n(mit Seite ${cur + 1})` : q, image: withPage ? () => pageJpeg(cur) : null });
+  }
+
+  // Nachricht an Claude schicken (Text + optional ein Bild als JPEG-Base64 oder Funktion, die es liefert)
+  // thumb: kleines Vorschaubild (Data-URL) für die eigene Sprechblase
+  async function claudeSend({ text, label, image, thumb }) {
+    if (claudeBusy) return;
     const key = await Store.get('claudeKey');
-    if (!key) { claudeBubble('info', 'Bitte zuerst in den Einstellungen deinen Claude-API-Schlüssel eintragen.'); return; }
+    if (!key) { claudeBubble('info', 'Bitte zuerst in den Einstellungen unter „Claude fragen“ deinen Claude-API-Schlüssel eintragen.'); return; }
     claudeBusy = true;
     $('claudeSend').disabled = true;
-    $('claudeInput').value = '';
-    const cur = Math.min(pageCount() - 1, pageOf(page.scrollY + page.visibleHeight() / page.zoom / 2));
-    const withPage = $('claudeWithPage').checked;
-    claudeBubble('user', withPage ? `${q}\n(mit Seite ${cur + 1})` : q);
+    const mine = claudeBubble('user', label || text);
+    if (thumb) { const im = document.createElement('img'); im.src = thumb; im.className = 'cthumb'; mine.prepend(im); }
     const out = claudeBubble('assistant', '…');
     try {
       const { default: Anthropic, AuthenticationError, RateLimitError, APIConnectionError, APIError } = await import(new URL('lib/anthropic/sdk.mjs', location.href).href);
       const content = [];
-      if (withPage) content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await pageJpeg(cur) } });
-      content.push({ type: 'text', text: q });
+      if (image) content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: typeof image === 'function' ? await image() : image } });
+      content.push({ type: 'text', text });
       claudeHistory.push({ role: 'user', content });
       const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
       const n = currentNote();
@@ -2711,21 +2734,25 @@
           betas: ['server-side-fallback-2026-07-01'],
           fallbacks: 'default',
           system: 'Du hilfst einem Schüler bei Fragen zu seinen Notizen (handschriftliche Mitschriften, Arbeitsblätter, '
-            + `Schulbuchseiten). Die Notiz heißt „${n ? n.title : ''}“. Wenn ein Bild einer Seite dabei ist, beziehe dich darauf. `
-            + 'Antworte auf Deutsch, klar und eher knapp; ohne Markdown-Tabellen.',
+            + `Schulbuchseiten). Die Notiz heißt „${n ? n.title : ''}“. Wenn ein Bild einer Seite oder ein Ausschnitt dabei ist, `
+            + 'beziehe dich darauf. Ist auf einem Ausschnitt eine klare Aufgabe zu sehen und gibt es keine andere Anweisung, '
+            + 'dann löse genau diese Aufgabe vollständig mit kurzem, nachvollziehbarem Lösungsweg. '
+            + 'Antworte auf Deutsch, klar und eher knapp; ohne Markdown-Tabellen. Schreibe Formeln mit Unicode-Zeichen '
+            + '(x², √, π, ·, ≤, →, Brüche als a/b), nicht in LaTeX.',
           messages: claudeHistory,
         });
-        let text = '';
+        let txt = '';
         for await (const ev of stream) {
           if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') {
-            text += ev.delta.text;
-            out.textContent = text;
+            txt += ev.delta.text;
+            out.textContent = txt;
             $('claudeMsgs').scrollTop = $('claudeMsgs').scrollHeight;
           }
         }
         const msg = await stream.finalMessage();
-        if (msg.stop_reason === 'refusal') out.textContent = (text ? text + '\n\n' : '') + '(Claude hat diese Anfrage abgelehnt.)';
-        else if (!text) out.textContent = '(keine Antwort)';
+        if (msg.stop_reason === 'refusal') out.textContent = (txt ? txt + '\n\n' : '') + '(Claude hat diese Anfrage abgelehnt.)';
+        else if (!txt) out.textContent = '(keine Antwort)';
+        else addInsertButton(out, txt);
         claudeHistory.push({ role: 'assistant', content: msg.content });
       } catch (e) {
         claudeHistory.pop();   // Frage ohne Antwort nicht im Verlauf lassen
@@ -2743,6 +2770,88 @@
     }
     claudeBusy = false;
     $('claudeSend').disabled = false;
+  }
+
+  // Antwort in Handschrift auf die Seite: Text kommt ins Schreibfeld, Stelle antippen (oder unter den Ausschnitt)
+  let pendingHandText = null;
+  function addInsertButton(bubble, text) {
+    const b = document.createElement('button');
+    b.className = 'btn small cins';
+    b.textContent = '✍ In Handschrift einfügen';
+    b.onclick = () => {
+      pendingHandText = text;
+      if (window.innerWidth < 900) toggleClaude(false);
+      if (aiArea && aiArea.note === state.noteId) {
+        setTool('text');
+        openTextPanel([aiArea.x0, aiArea.y1 + state.settings.lineSpacing * 0.6]);
+      } else {
+        setTool('text');
+      }
+    };
+    bubble.appendChild(document.createElement('br'));
+    bubble.appendChild(b);
+  }
+
+  // ---------------- KI-Lasso: Bereich umkreisen → Ausschnitt an Claude ----------------
+  let aiArea = null;      // letzter Ausschnitt { note, x0, y0, x1, y1, jpeg, thumb }
+  async function lassoImage(poly) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    const pad = 6;
+    x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(PAGE_W, x1 + pad); y1 += pad;
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 8 || h < 8) return null;
+    const k = Math.min(4, 1568 / Math.max(w, h));   // Pixel je Einheit; längste Seite höchstens 1568 px
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+    const c = cv.getContext('2d');
+    c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+    c.setTransform(k, 0, 0, k, -x0 * k, -y0 * k);
+    for (let i = Math.max(0, pageOf(y0)); i <= pageOf(y1); i++) {
+      await ensureBackground(i);
+      const bg = pageBackground(i, false);
+      if (bg) c.drawImage(bg.img, bg.rect[0], i * PAGE_H + bg.rect[1], bg.rect[2], bg.rect[3]);
+    }
+    for (const st of page.strokes) {
+      const b = st.bounds || Ink.strokeBounds(st);
+      if (b.x1 < x0 || b.x0 > x1 || b.y1 < y0 || b.y0 > y1 || st.hidden) continue;
+      Ink.drawStroke(c, st, 1);
+    }
+    // nur der umkreiste Bereich: außen weiß
+    c.globalCompositeOperation = 'destination-in';
+    c.beginPath(); poly.forEach(([x, y], j) => (j ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath();
+    c.fillStyle = '#000'; c.fill();
+    c.globalCompositeOperation = 'destination-over';
+    c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+    const tw = 240, th = Math.round(tw * cv.height / cv.width);
+    const t = document.createElement('canvas'); t.width = tw; t.height = Math.min(th, 360);
+    t.getContext('2d').drawImage(cv, 0, 0, tw, th);
+    return { note: state.noteId, x0, y0, x1, y1, jpeg: cv.toDataURL('image/jpeg', 0.9).split(',')[1], thumb: t.toDataURL('image/jpeg', 0.8) };
+  }
+
+  async function aiLassoDone(poly, client) {
+    const area = await lassoImage(poly);
+    if (!area) return;
+    aiArea = area;
+    const box = $('aiBox');
+    $('aiThumb').src = area.thumb;
+    $('aiInput').value = '';
+    box.hidden = false;
+    const r = box.getBoundingClientRect();
+    box.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, client[0] - r.width / 2)) + 'px';
+    const below = page.toClient(area.x0, area.y1)[1] + 10;
+    box.style.top = Math.max(8, below + r.height < window.innerHeight - 8 ? below : page.toClient(area.x0, area.y0)[1] - r.height - 10) + 'px';
+  }
+  function aiSend() {
+    if (!aiArea) return;
+    const q = $('aiInput').value.trim();
+    $('aiBox').hidden = true;
+    toggleClaude(true);
+    claudeSend({
+      text: q || 'Löse die Aufgabe auf diesem Ausschnitt. Ist keine klare Aufgabe zu sehen, erkläre kurz, was zu sehen ist.',
+      label: q || 'Aufgabe auf dem Ausschnitt lösen',
+      image: aiArea.jpeg, thumb: aiArea.thumb,
+    });
   }
 
   function toggleClaude(show) {
@@ -3462,6 +3571,7 @@
     page.marker = snapToLine(p);
     page.render();
     $('textPanel').hidden = false;
+    if (pendingHandText != null) { $('textInput').value = pendingHandText; pendingHandText = null; }
     $('textInput').focus();
     updateTextWarn();
   }
@@ -3854,6 +3964,7 @@
       onReplace: (before, after) => pushAction({ type: 'replace', before, after }),
       onSelectionMenu: (at) => selectionMenu(at),
       onLassoTap: (p, client) => pasteAt(p, client),
+      onAiLasso: (poly, client) => aiLassoDone(poly, client),
       onStroke: (s) => pushAction({ type: 'add', strokes: [s] }),
       onPenButton: (code) => penButton(code),
       onPullPage: () => addPage(),
@@ -4027,6 +4138,9 @@
     $('claudeClose').onclick = () => toggleClaude(false);
     $('claudeNew').onclick = () => { claudeHistory = []; $('claudeMsgs').innerHTML = ''; };
     $('claudeSend').onclick = askClaude;
+    $('aiGo').onclick = aiSend;
+    $('aiCancel').onclick = () => { $('aiBox').hidden = true; };
+    $('aiInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); aiSend(); } });
     $('claudeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askClaude(); } });
     $('setClaudeKey').onchange = async () => {
       const k = $('setClaudeKey').value.trim();
