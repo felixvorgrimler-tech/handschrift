@@ -21,7 +21,38 @@
     document.documentElement.style.setProperty('--page-ratio', `${PAGE_W} / ${PAGE_H}`);
   }
   const BOTTOM = 60;          // unterer Rand: keine Linie tiefer als PAGE_H − BOTTOM
-  const pageOf = (y) => Math.max(0, Math.floor(y / PAGE_H));
+  // Seiten mit eigener Größe (wie Notewise: Arbeitsblätter, Querformat, A3 – mittig untereinander, gleicher Maßstab).
+  // note.sizes = [[breite, höhe], …] in Einheiten (A4 hoch = PAGE_W × 1414); Seiten ohne Eintrag: PAGE_W × PAGE_H.
+  // Seite p liegt waagerecht bei pX(p) … pX(p) + pW(p) (um die Mitte der A4-Breite), senkrecht ab pTop(p).
+  let LAYOUT = null;   // null = alle Seiten gleich groß
+  function setPageLayout(sizes) {
+    if (!sizes || !sizes.length) { LAYOUT = null; return; }
+    const top = [], w = [], h = [];
+    let y = 0, maxW = PAGE_W, minX = 0;
+    for (const [pw, ph] of sizes) {
+      top.push(y); w.push(pw); h.push(ph); y += ph;
+      maxW = Math.max(maxW, pw); minX = Math.min(minX, (PAGE_W - pw) / 2);
+    }
+    LAYOUT = { top, w, h, end: y, minX, maxX: minX + maxW };
+  }
+  const sized = (p) => !!LAYOUT && p >= 0 && p < LAYOUT.w.length;
+  const pW = (p) => (sized(p) ? LAYOUT.w[p] : PAGE_W);
+  const pH = (p) => (sized(p) ? LAYOUT.h[p] : PAGE_H);
+  const pX = (p) => (PAGE_W - pW(p)) / 2;
+  const pTop = (p) => {
+    if (!LAYOUT) return p * PAGE_H;
+    const n = LAYOUT.top.length;
+    return p < n ? LAYOUT.top[Math.max(0, p)] : LAYOUT.end + (p - n) * PAGE_H;
+  };
+  const pageOf = (y) => {
+    if (!LAYOUT) return Math.max(0, Math.floor(y / PAGE_H));
+    if (y >= LAYOUT.end) return LAYOUT.top.length + Math.floor((y - LAYOUT.end) / PAGE_H);
+    let lo = 0, hi = LAYOUT.top.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (LAYOUT.top[m] <= y) lo = m; else hi = m - 1; }
+    return lo;
+  };
+  // waagerechter Bereich aller Seiten
+  const spanX0 = () => (LAYOUT ? LAYOUT.minX : 0), spanX1 = () => (LAYOUT ? LAYOUT.maxX : PAGE_W);
   const TILE = 512;   // Kachelgröße in Pixeln
   // Notewise-Karo („Alphabet Handwritten Grid“): Kästchen 120 Notewise-Einheiten, erste Linie bei 84
   // (gemessen an einem importierten Export). Eine Kästchenzeile = eine Schreibzeile, wie in deinen Notizen.
@@ -47,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-08h';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-08i';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -263,8 +294,8 @@
       ctx.strokeStyle = '#dcdcdc';
       ctx.lineWidth = Math.max(1, s * 1.1);
       ctx.beginPath();
-      for (let p = pageOf(scrollY); (p * PAGE_H - scrollY) * s < h; p++) {
-        for (let y = p * PAGE_H + GRID_OFF; y < (p + 1) * PAGE_H; y += GRID) {
+      for (let p = pageOf(scrollY); (pTop(p) - scrollY) * s < h; p++) {
+        for (let y = pTop(p) + GRID_OFF; y < pTop(p + 1); y += GRID) {
           if ((y - scrollY) * s < 0 || (y - scrollY) * s > h) continue;
           ctx.moveTo(x0, (y - scrollY) * s); ctx.lineTo(x0 + w, (y - scrollY) * s);
         }
@@ -280,8 +311,8 @@
         ctx.moveTo(x0, (first - scrollY) * s); ctx.lineTo(x0 + w, (first - scrollY) * s);
       } else {
         // Linien je Seite: ab TOP bis zum unteren Rand (bei kariert durchgehend im Raster)
-        for (let p = pageOf(scrollY); (p * PAGE_H - scrollY) * s < h; p++) {
-          const y0p = p * PAGE_H, y1p = (p + 1) * PAGE_H;
+        for (let p = pageOf(scrollY); (pTop(p) - scrollY) * s < h; p++) {
+          const y0p = pTop(p), y1p = pTop(p + 1);
           const from = opts.paper === 'grid' ? y0p + (TOP % step) : y0p + TOP;
           const to = opts.paper === 'grid' ? y1p : y1p - BOTTOM;
           for (let y = from; y <= to; y += step) {
@@ -301,8 +332,8 @@
     }
     // Seitenwechsel: grauer Streifen mit Seitenzahl
     if (!opts.single && !opts.noBreaks) {
-      for (let p = Math.max(1, pageOf(scrollY)); (p * PAGE_H - scrollY) * s < h + 20 * s; p++) {
-        const y = (p * PAGE_H - scrollY) * s;
+      for (let p = Math.max(1, pageOf(scrollY)); (pTop(p) - scrollY) * s < h + 20 * s; p++) {
+        const y = (pTop(p) - scrollY) * s;
         ctx.fillStyle = '#e4e0d6';
         ctx.fillRect(x0, y - 4 * s, w, 8 * s);
         ctx.fillStyle = '#9a958a';
@@ -339,7 +370,7 @@
       const dpr = window.devicePixelRatio || 1;
       const cssW = this.canvas.clientWidth || this.canvas.parentElement.clientWidth;
       if (!cssW) return; // unsichtbar (z. B. geschlossener Dialog)
-      this.fit = cssW / PAGE_W;
+      this.fit = cssW / PAGE_W;   // eine Notewise-Seite füllt die Breite; breitere Seiten: verschieben oder herauszoomen
       this.zoom = this.fit * this.userZoom;
       if (this.opts.fixedHeight) this.canvas.style.height = this.opts.fixedHeight * this.zoom + 'px';
       const cssH = this.canvas.clientHeight;
@@ -356,17 +387,18 @@
       this.render();
     }
 
-    maxScrollX() { return Math.max(0, PAGE_W - this.canvas.clientWidth / this.zoom); }
-    // waagerecht: schmaler als der Bildschirm → Seite mittig (negativer Versatz), sonst innerhalb der Seite
+    maxScrollX() { const a = this.opts.pages ? spanX0() : 0, b = this.opts.pages ? spanX1() : PAGE_W; return Math.max(a, b - this.canvas.clientWidth / this.zoom); }
+    // waagerecht: schmaler als der Bildschirm → Seiten mittig, sonst innerhalb der breitesten Seite
     clampX(x) {
       const view = this.canvas.clientWidth / this.zoom;
-      if (view >= PAGE_W) return -(view - PAGE_W) / 2;
-      return Math.min(Math.max(0, x), PAGE_W - view);
+      const a = this.opts.pages ? spanX0() : 0, b = this.opts.pages ? spanX1() : PAGE_W;
+      if (view >= b - a) return (a + b) / 2 - view / 2;
+      return Math.min(Math.max(a, x), b - view);
     }
     // herauszoomen bis die ganze Seitenhöhe zu sehen ist (wie Notewise), nur in der Notiz selbst
     minZoom() {
       if (!this.opts.pages) return 1;
-      return Math.min(1, Math.max(0.15, (this.visibleHeight() - 40) / (PAGE_H * this.fit)));
+      return Math.min(1, Math.max(0.15, (this.visibleHeight() - 40) / (Math.max(PAGE_H, ...(LAYOUT ? LAYOUT.h : [])) * this.fit)));
     }
 
     // Zoomen um einen Bildschirmpunkt (cx, cy): der Punkt darunter bleibt an seiner Stelle
@@ -395,7 +427,7 @@
     maxScroll() {
       const vis = this.visibleHeight() / this.zoom, cb = this.contentBottom();
       // mit Seitenzahl (Notizbuch): bis zum Ende der letzten Seite; sonst ein Stück in die nächste Seite
-      const pagesEnd = this.opts.pages ? Math.max(this.opts.pages(), pageOf(cb) + 1) * PAGE_H + 20 : (pageOf(cb) + 1) * PAGE_H + 300;
+      const pagesEnd = this.opts.pages ? pTop(Math.max(this.opts.pages(), pageOf(cb) + 1)) + 20 : pTop(pageOf(cb) + 1) + 300;
       const end = Math.max(cb + vis * 0.6, pagesEnd);
       return Math.max(0, end - vis);
     }
@@ -475,16 +507,16 @@
       const top = sy, bottom = sy + H / s;
       c.setTransform(1, 0, 0, 1, 0, 0);
       if (this.opts.template) {   // Vorlage je Seite (Blanko, Liniert, Kariert, Punktiert, Papierfarbe)
-        for (let p = pageOf(top); p * PAGE_H < bottom; p++) {
+        for (let p = pageOf(top); pTop(p) < bottom; p++) {
           const t = this.opts.template(p);
-          if (t) drawTemplate(c, s, sx, (p * PAGE_H - sy) * s, H, t, p);
+          if (t) drawTemplate(c, s, sx, (pTop(p) - sy) * s, H, t, p);
         }
       }
       c.setTransform(s, 0, 0, s, -sx * s, -sy * s);
       if (this.opts.background) {
-        for (let p = pageOf(top); p * PAGE_H < bottom; p++) {
+        for (let p = pageOf(top); pTop(p) < bottom; p++) {
           const bg = this.opts.background(p);
-          if (bg) c.drawImage(bg.img, bg.rect[0], p * PAGE_H + bg.rect[1], bg.rect[2], bg.rect[3]);
+          if (bg) c.drawImage(bg.img, bg.rect[0], pTop(p) + bg.rect[1], bg.rect[2], bg.rect[3]);
         }
       }
       this.paintStrokes(c, sx, top, sx + W / s, bottom);
@@ -496,12 +528,12 @@
       for (let p = p0; p <= p1; p++) {
         const list = only || (pages ? this.strokeIndex().by.get(p) : this.strokes);
         if (!list || !list.length) continue;
-        if (pages) { c.save(); c.beginPath(); c.rect(left - 100, p * PAGE_H, right - left + 200, PAGE_H); c.clip(); }
+        if (pages) { c.save(); c.beginPath(); c.rect(left - 100, pTop(p), right - left + 200, pH(p)); c.clip(); }
         for (const st2 of list) {
           const bb = st2.bounds || (st2.bounds = Ink.strokeBounds(st2));
           const m = st2.type ? 40 : 10 + (st2.width || 2.2) * 1.5;
           if (bb.y1 + m < top || bb.y0 - m > bottom || bb.x1 + m < left || bb.x0 - m > right) continue;
-          if (pages && (bb.y1 + m < p * PAGE_H || bb.y0 - m > (p + 1) * PAGE_H)) continue;
+          if (pages && (bb.y1 + m < pTop(p) || bb.y0 - m > pTop(p + 1))) continue;
           Ink.drawStroke(c, st2, 1);
         }
         if (pages) c.restore();
@@ -539,9 +571,9 @@
       const vx1 = this.scrollX + this.base.width / s, vy1 = this.scrollY + this.base.height / s;
       const n = Math.max(this.opts.pages(), 1);
       return {
-        c0: Math.max(0, Math.floor(this.scrollX * ts / TILE)), c1: Math.min(Math.floor(vx1 * ts / TILE), Math.ceil(PAGE_W * ts / TILE) - 1),
-        r0: Math.max(0, Math.floor(this.scrollY * ts / TILE)), r1: Math.min(Math.floor(vy1 * ts / TILE), Math.ceil(n * PAGE_H * ts / TILE) - 1),
-        rmax: Math.ceil(n * PAGE_H * ts / TILE) - 1,
+        c0: Math.max(Math.floor(spanX0() * ts / TILE), Math.floor(this.scrollX * ts / TILE)), c1: Math.min(Math.floor(vx1 * ts / TILE), Math.ceil(spanX1() * ts / TILE) - 1),
+        r0: Math.max(0, Math.floor(this.scrollY * ts / TILE)), r1: Math.min(Math.floor(vy1 * ts / TILE), Math.ceil(pTop(n) * ts / TILE) - 1),
+        rmax: Math.ceil(pTop(n) * ts / TILE) - 1,
       };
     }
     // in Pausen die Kacheln knapp über und unter dem Bildschirm vorbereiten: beim Weiterscrollen sind sie schon fertig
@@ -644,10 +676,14 @@
       if (this.opts.pages) {
         const n = Math.max(this.opts.pages(), 1), gap = 10 / this.zoom, far = 1e5;
         b.fillStyle = '#181818';
-        b.fillRect(-far, top - 10, far, bottom - top + 20);
-        b.fillRect(PAGE_W, top - 10, far, bottom - top + 20);
-        for (let p = Math.max(1, pageOf(top)); p * PAGE_H < bottom + gap && p < n; p++) b.fillRect(-far, p * PAGE_H - gap / 2, 2 * far, gap);
-        if (n * PAGE_H < bottom) b.fillRect(-far, n * PAGE_H, 2 * far, bottom - n * PAGE_H + 10);
+        for (let p = pageOf(top); pTop(p) < bottom + gap && p < n; p++) {   // links und rechts jeder Seite
+          const y0 = pTop(p), y1 = pTop(p + 1);
+          b.fillRect(-far, y0 - 1, far + pX(p), y1 - y0 + 2);
+          b.fillRect(pX(p) + pW(p), y0 - 1, far, y1 - y0 + 2);
+          if (p > 0) b.fillRect(-far, y0 - gap / 2, 2 * far, gap);
+        }
+        if (top < 0) b.fillRect(-far, top - 10, 2 * far, -top + 10);
+        if (pTop(n) < bottom) b.fillRect(-far, pTop(n), 2 * far, bottom - pTop(n) + 10);
       }
       for (const g of this.ghosts) {
         b.fillStyle = 'rgba(80, 90, 120, .35)';
@@ -1563,6 +1599,7 @@
     state.noteId = id;
     const n = noteById(id);
     setPageSize(n.size);
+    setPageLayout(n.sizes);
     const data = await loadNoteStrokes(id);
     page.strokes = data.strokes.map((s) => ({ ...s, bounds: Ink.strokeBounds(s) }));
     markSaved(id, page.strokes, !data.v2);
@@ -1575,9 +1612,9 @@
     n.opened = Date.now();
     $('noteTitle').textContent = n.title;
     await Store.set('notes', state.notes);
-    page.userZoom = 1; page.zoom = page.fit;
+    page.userZoom = 1;
     showEditor();
-    page.render();
+    page.resize();   // Einpassen hängt von den Seitengrößen der Notiz ab
     await restoreView(id);
     if (!$('pageSide').hidden) renderPageThumbs();
   }
@@ -1664,26 +1701,28 @@
     let img = null;
     if (b && !pageBackground(i, false)) {
       const blob = await Store.get(`bg:${n.id}:${i}`);
-      if (blob) img = await createImageBitmap(blob, { resizeWidth: Math.max(1, Math.round(w * (window.devicePixelRatio || 1) * b.rect[2] / PAGE_W)), resizeQuality: 'medium' });
+      if (blob) img = await createImageBitmap(blob, { resizeWidth: Math.max(1, Math.round(w * (window.devicePixelRatio || 1) * b.rect[2] / pW(i))), resizeQuality: 'medium' });
     }
     drawPageThumb(cv, page.strokes, i, w, img && { img, rect: b.rect });
     if (img) img.close();
   }
 
   function drawPageThumb(cv, strokes, i, w, bgOverride) {
-    const h = Math.round(w * PAGE_H / PAGE_W), dpr = window.devicePixelRatio || 1;
-    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-    cv.style.width = w + 'px'; cv.style.height = h + 'px';
-    const c = cv.getContext('2d'), s = (w / PAGE_W) * dpr;
-    drawPaper(c, s, 0, 0, cv.width, cv.height, i * PAGE_H, { paper: state.settings.paper, lineSpacing: state.settings.lineSpacing, noBreaks: true });
+    // w = Breite einer A4-Seite; andere Seiten im gleichen Maßstab (schmale Seiten schmaler)
+    const sc0 = Math.min(w / PAGE_W, w / pW(i)), pw = pW(i), ph = pH(i), x0 = pX(i), t0 = pTop(i), dpr = window.devicePixelRatio || 1;
+    const cw = Math.round(pw * sc0), h = Math.round(ph * sc0);
+    cv.width = Math.round(cw * dpr); cv.height = Math.round(h * dpr);
+    cv.style.width = cw + 'px'; cv.style.height = h + 'px';
+    const c = cv.getContext('2d'), s = sc0 * dpr;
+    drawPaper(c, s, 0, 0, cv.width, cv.height, t0, { paper: state.settings.paper, lineSpacing: state.settings.lineSpacing, noBreaks: true, scrollX: x0 });
     const tpl = strokes === page.strokes ? tplOf(currentNote(), i) : null;
-    if (tpl) drawTemplate(c, s, 0, 0, cv.height, tpl, i);
-    c.setTransform(s, 0, 0, s, 0, -i * PAGE_H * s);
+    if (tpl) drawTemplate(c, s, x0, 0, cv.height, tpl, i);
+    c.setTransform(s, 0, 0, s, -x0 * s, -t0 * s);
     const bg = bgOverride || (strokes === page.strokes ? pageBackground(i, false) : null);
-    if (bg) c.drawImage(bg.img, bg.rect[0], i * PAGE_H + bg.rect[1], bg.rect[2], bg.rect[3]);
+    if (bg) c.drawImage(bg.img, bg.rect[0], t0 + bg.rect[1], bg.rect[2], bg.rect[3]);
     for (const st of strokes) {
       const b = st.bounds || Ink.strokeBounds(st);
-      if (b.y1 < i * PAGE_H || b.y0 > (i + 1) * PAGE_H) continue;
+      if (b.y1 < t0 || b.y0 > t0 + ph) continue;
       Ink.drawStroke(c, st, 1);
     }
     return cv;
@@ -1711,12 +1750,12 @@
       }
     }, { root: box, rootMargin: '300px' });
     const n = pageCount(), cur = pageOf(page.scrollY + page.visibleHeight() / page.zoom / 2);
-    const h = Math.round(120 * PAGE_H / PAGE_W);
     for (let i = 0; i < n; i++) {
       const item = document.createElement('button');
       item.className = 'pthumb' + (i === cur ? ' active' : '');
       item.dataset.page = i;
-      item.innerHTML = `<canvas style="width:120px;height:${h}px"></canvas><span>${i + 1}</span>`;
+      const k = Math.min(120 / PAGE_W, 120 / pW(i));
+      item.innerHTML = `<canvas style="width:${Math.round(k * pW(i))}px;height:${Math.round(k * pH(i))}px"></canvas><span>${i + 1}</span>`;
       item.onclick = () => goToPage(i);
       item.oncontextmenu = (e) => { e.preventDefault(); pageMenu(i, item); };
       const more = document.createElement('span');
@@ -1737,7 +1776,7 @@
   }
 
   function goToPage(i) {
-    page.scrollY = Math.min(i * PAGE_H, page.maxScroll());
+    page.scrollY = Math.min(pTop(i), page.maxScroll());
     page.render();
     if (!$('pageSide').hidden) renderPageThumbs();
   }
@@ -2222,6 +2261,7 @@
       const opened = m.rank != null && manifest.stamp ? manifest.stamp - m.rank * 60000 : 0;
       const note = { id, title: m.title, folder, created: m.created || m.modified || now, updated: m.modified || now, importedAt: now, opened,
         pages: m.pages, thumb: m.thumb, backgrounds: m.backgrounds, imported: true };
+      if (m.sizes) note.sizes = m.sizes;
       if (set) note.importSet = set;
       if (m.src) note.importSrc = m.src;
       state.notes.push(note);
@@ -2639,7 +2679,8 @@
       showStatus(`PDF-Seite ${i}/${doc.numPages} wird eingefügt …`);
       const pg = await doc.getPage(i);
       const vp1 = pg.getViewport({ scale: 1 });
-      const sc = Math.min(PAGE_W / vp1.width, PAGE_H / vp1.height);
+      // wie Notewise: Seite in ihrer eigenen Größe, mittig (Notewise-Seite 842 pt = PAGE_W, A4-Blatt also schmaler)
+      const sc = PAGE_W / 841.89, pw = +(vp1.width * sc).toFixed(2), ph = +(vp1.height * sc).toFixed(2);
       const vp = pg.getViewport({ scale: (2000 / PAGE_W) * sc });
       const cv = new OffscreenCanvas(Math.round(vp.width), Math.round(vp.height));
       const ctx = cv.getContext('2d');
@@ -2649,21 +2690,38 @@
       const pno = first + i - 1;
       await Store.set(`bg:${n.id}:${pno}`, blob);
       n.backgrounds = n.backgrounds.filter((b) => b.page !== pno);
-      n.backgrounds.push({ page: pno, rect: [(PAGE_W - vp1.width * sc) / 2, 0, vp1.width * sc, vp1.height * sc] });
+      n.sizes = n.sizes || [];
+      while (n.sizes.length < pno) n.sizes.push([PAGE_W, PAGE_H]);
+      n.sizes[pno] = [pw, ph];
+      setPageLayout(n.sizes);
+      n.backgrounds.push({ page: pno, rect: [(PAGE_W - pw) / 2, 0, pw, ph] });
     }
     n.pages = Math.max(pageCount(), first + doc.numPages);
     bgCache.clear();
+    page.resize();
     await saveNow();
     goToPage(first);
     showStatus(`${doc.numPages} PDF-Seite${doc.numPages === 1 ? '' : 'n'} eingefügt`, 2500);
   }
 
   // Seiten einfügen, duplizieren, löschen: Striche und Hintergründe ab einer Seite verschieben
-  async function shiftPages(from, delta) {
+  // size: Größe neu eingefügter Seiten (sonst Standardgröße)
+  async function shiftPages(from, delta, size) {
     const n = currentNote();
-    const dy = delta * PAGE_H;
+    const count0 = pageCount();   // vor dem Verschieben zählen (sonst kommt am Ende eine leere Seite zu viel dazu)
+    const moving = [];
     for (const s of page.strokes) {
-      if (pageOf((s.bounds || Ink.strokeBounds(s)).y0) >= from) { s.pts = s.pts.map((q) => [q[0], q[1] + dy, q[2]]); s.bounds = Ink.strokeBounds(s); }
+      const p = pageOf((s.bounds || Ink.strokeBounds(s)).y0);
+      if (p >= from) moving.push([s, p, pTop(p)]);
+    }
+    if (n.sizes && from <= n.sizes.length) {   // Seitengrößen mitverschieben
+      if (delta > 0) n.sizes.splice(from, 0, ...Array.from({ length: delta }, () => (size || [PAGE_W, PAGE_H]).slice()));
+      else n.sizes.splice(from + delta, -delta);
+      setPageLayout(n.sizes);
+    }
+    for (const [s, p, top0] of moving) {
+      const dy = pTop(p + delta) - top0;
+      s.pts = s.pts.map((q) => [q[0], q[1] + dy, q[2]]); s.bounds = Ink.strokeBounds(s);
     }
     const bgs = (n.backgrounds || []).filter((b) => b.page >= from).sort((a, b) => (delta > 0 ? b.page - a.page : a.page - b.page));
     for (const b of bgs) {
@@ -2677,12 +2735,13 @@
       for (const [k, v] of Object.entries(n.templates)) nt[+k >= from ? +k + delta : +k] = v;
       n.templates = nt;
     }
-    n.pages = Math.max(1, pageCount() + delta);
+    n.pages = Math.max(1, count0 + delta);
     clearBackgrounds();
   }
   // nach Seitenänderungen: Rückgängig passt nicht mehr, Ansichten neu
   async function pagesChanged(goto) {
     await saveNow(); state.undo = []; state.redo = [];
+    page.resize();
     if (!$('pageSide').hidden) renderPageThumbs();
     if (!$('gridModal').hidden) openGrid(true);
     if (goto != null) goToPage(goto); else page.render();
@@ -2699,8 +2758,9 @@
   async function duplicatePage(i) {
     const n = currentNote();
     await saveNow();
-    await shiftPages(i + 1, 1);
-    const copies = page.strokes.filter((s) => pageOf(s.bounds.y0) === i).map((s) => ({ ...s, id: uid(), pts: s.pts.map((q) => [q[0], q[1] + PAGE_H, q[2]]) }));
+    await shiftPages(i + 1, 1, [pW(i), pH(i)]);
+    const off = pTop(i + 1) - pTop(i);
+    const copies = page.strokes.filter((s) => pageOf(s.bounds.y0) === i).map((s) => ({ ...s, id: uid(), pts: s.pts.map((q) => [q[0], q[1] + off, q[2]]) }));
     copies.forEach((s) => { s.bounds = Ink.strokeBounds(s); });
     page.strokes.push(...copies);
     const bg = (n.backgrounds || []).find((b) => b.page === i);
@@ -2937,7 +2997,7 @@
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
     const pad = 6;
-    x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(PAGE_W, x1 + pad); y1 += pad;
+    x0 = Math.max(spanX0(), x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(spanX1(), x1 + pad); y1 += pad;
     const w = x1 - x0, h = y1 - y0;
     if (w < 8 || h < 8) return null;
     const k = Math.min(4, 1568 / Math.max(w, h));   // Pixel je Einheit; längste Seite höchstens 1568 px
@@ -2949,7 +3009,7 @@
     for (let i = Math.max(0, pageOf(y0)); i <= pageOf(y1); i++) {
       await ensureBackground(i);
       const bg = pageBackground(i, false);
-      if (bg) c.drawImage(bg.img, bg.rect[0], i * PAGE_H + bg.rect[1], bg.rect[2], bg.rect[3]);
+      if (bg) c.drawImage(bg.img, bg.rect[0], pTop(i) + bg.rect[1], bg.rect[2], bg.rect[3]);
     }
     for (const st of page.strokes) {
       const b = st.bounds || Ink.strokeBounds(st);
@@ -3249,7 +3309,7 @@
   function zwClamp() {
     ZW.w = Math.min(600, Math.max(120, ZW.w));
     ZW.x = Math.min(zwMaxX(), Math.max(-10, ZW.x));
-    ZW.y = Math.min(pageCount() * PAGE_H - zwH(), Math.max(0, ZW.y));
+    ZW.y = Math.min(pTop(pageCount()) - zwH(), Math.max(0, ZW.y));
   }
   // eine Linie auf drei Viertel der Rahmenhöhe (dort schreibt man)
   function zwSnap() {
@@ -3471,15 +3531,17 @@
     n.size = { name: z.name, landscape: !!z.landscape };
     setPageSize(n.size);
     if (newH !== oldH) {
+      // Seiten mit eigener Größe (aus Notewise) bleiben; nur die Standardseiten danach ändern sich
+      const fixed = LAYOUT ? LAYOUT.top.length : 0, end = LAYOUT ? LAYOUT.end : 0;
       for (const st of page.strokes) {
         const b = st.bounds || Ink.strokeBounds(st);
-        const dy = Math.max(0, Math.floor(b.y0 / oldH)) * (newH - oldH);
+        const dy = Math.max(0, Math.floor((b.y0 - end) / oldH)) * (newH - oldH) * (b.y0 >= end ? 1 : 0);
         if (dy) for (const q of st.pts) q[1] += dy;
         st.bounds = Ink.strokeBounds(st);
       }
       state.undo = []; state.redo = [];
     }
-    page.scrollY = Math.min(page.scrollY / oldH * newH, page.maxScroll());
+    page.scrollY = Math.min(page.scrollY, page.maxScroll());
     page.resize();
   }
   function openTemplate() {
@@ -3508,7 +3570,7 @@
       d.className = 'tk' + (t.kind === k ? ' on' : '');
       d.innerHTML = `<canvas width="120" height="170"></canvas><span>${l}</span>`;
       const cv = d.querySelector('canvas'), c = cv.getContext('2d');
-      drawTemplate(c, 120 / PAGE_W, 0, 0, 170, { ...t, kind: k }, 0);
+      drawTemplate(c, 120 / PAGE_W, 0, 0, 170, { ...t, kind: k }, -1);
       d.onclick = () => { t.kind = k; renderTemplate(); };
       box.appendChild(d);
     }
@@ -3526,11 +3588,12 @@
   }
   // eine Seite (ab Bildschirm-y top, s = Maßstab) mit Vorlage zeichnen; sx = waagerechter Versatz in Einheiten
   function drawTemplate(ctx, s, sx, top, hPx, t, p) {
-    const x0 = -sx * s, w = PAGE_W * s;
-    const y0 = top, y1 = top + PAGE_H * s;
+    const PW = pW(p), PH = pH(p);
+    const x0 = (pX(p) - sx) * s, w = PW * s;
+    const y0 = top, y1 = top + PH * s;
     ctx.save();
     ctx.beginPath(); ctx.rect(x0, Math.max(0, y0), w, Math.min(hPx, y1) - Math.max(0, y0)); ctx.clip();
-    ctx.fillStyle = t.color; ctx.fillRect(x0, y0, w, PAGE_H * s);
+    ctx.fillStyle = t.color; ctx.fillRect(x0, y0, w, PH * s);
     const dark = ['#3A3B3E', '#111214'].includes(t.color);
     const step = GRID * Math.pow(1.17, 5 - t.density) * 210 / PAGE_MM;
     const lw = Math.max(0.6, s * (0.35 + t.lineW * 0.16));
@@ -3540,18 +3603,18 @@
     const off = GRID_OFF % step;
     if (t.kind === 'lined' || t.kind === 'grid') {
       ctx.beginPath();
-      for (let y = (t.kind === 'lined' ? TOP : off); y < PAGE_H; y += step) {
+      for (let y = (t.kind === 'lined' ? TOP : off); y < PH; y += step) {
         const Y = y0 + y * s; if (Y < -2 || Y > hPx + 2) continue;
         ctx.moveTo(x0, Y); ctx.lineTo(x0 + w, Y);
       }
-      if (t.kind === 'grid') for (let x = off; x <= PAGE_W; x += step) { ctx.moveTo(x0 + x * s, Math.max(0, y0)); ctx.lineTo(x0 + x * s, Math.min(hPx, y1)); }
+      if (t.kind === 'grid') for (let x = off; x <= PW; x += step) { ctx.moveTo(x0 + x * s, Math.max(0, y0)); ctx.lineTo(x0 + x * s, Math.min(hPx, y1)); }
       ctx.stroke();
     } else if (t.kind === 'dots') {
       const r = Math.max(0.8, lw * 1.1);
-      for (let y = off; y < PAGE_H; y += step) {
+      for (let y = off; y < PH; y += step) {
         const Y = y0 + y * s; if (Y < -2 || Y > hPx + 2) continue;
         ctx.beginPath();
-        for (let x = off; x <= PAGE_W; x += step) { ctx.moveTo(x0 + x * s + r, Y); ctx.arc(x0 + x * s, Y, r, 0, 7); }
+        for (let x = off; x <= PW; x += step) { ctx.moveTo(x0 + x * s + r, Y); ctx.arc(x0 + x * s, Y, r, 0, 7); }
         ctx.fill();
       }
     }
@@ -3721,7 +3784,7 @@
   // nächste Linie; reicht sie über den unteren Rand der Seite, die erste Linie der nächsten Seite
   function nextLineY(y) {
     const ny = y + state.settings.lineSpacing, p = pageOf(y);
-    return ny > (p + 1) * PAGE_H - BOTTOM ? (p + 1) * PAGE_H + firstLine() : ny;
+    return ny > pTop(p + 1) - BOTTOM ? pTop(p + 1) + firstLine() : ny;
   }
 
   // Das Modell verliert bei langen Zeilen den Faden; daher in Stücke an Wortgrenzen teilen
@@ -3952,9 +4015,9 @@
   // ---------------- Text-Werkzeug ----------------
   function snapToLine(p) {
     const ls = state.settings.lineSpacing, pg = pageOf(p[1]), top = firstLine();
-    const maxK = Math.floor((PAGE_H - BOTTOM - top) / ls);
-    const k = Math.min(maxK, Math.max(0, Math.round((p[1] - pg * PAGE_H - top) / ls + 0.35)));
-    return { x: Math.min(Math.max(p[0], leftEdge()), rightEdge() - 120), y: pg * PAGE_H + top + k * ls };
+    const maxK = Math.floor((pH(pg) - BOTTOM - top) / ls);
+    const k = Math.min(maxK, Math.max(0, Math.round((p[1] - pTop(pg) - top) / ls + 0.35)));
+    return { x: Math.min(Math.max(p[0], leftEdge()), rightEdge() - 120), y: pTop(pg) + top + k * ls };
   }
 
   function openTextPanel(p) {
@@ -4107,7 +4170,7 @@
   const NW_W = 3508, NW_H = 4960;
   async function exportNotewise(only) {
     if (!page.strokes.length) { showStatus('Die Notiz ist leer', 1500); return; }
-    const k = NW_W / PAGE_W, pageH = PAGE_H;
+    const k = NW_W / PAGE_W;
     const pages = [];
     const keep = only ? new Set(only) : null;
     for (const s of page.strokes) {
@@ -4117,12 +4180,12 @@
       let i = pageOf((bb.y0 + bb.y1) / 2);
       if (keep && !keep.has(i)) continue;
       const shift = keep ? i - [...keep].sort((a, b) => a - b).indexOf(i) : 0;   // ausgewählte Seiten lückenlos
+      const ox = pX(i), oy = pTop(i);
       if (shift) { i -= shift; }
-      const dy = shift * pageH;
       while (pages.length <= i) pages.push([]);
       const width = Math.max(1, Math.round((s.width || 2.1) * k * 0.7));
       pages[i].push({
-        pts: s.pts.map((p) => [p[0] * k, (p[1] - dy - i * pageH) * k, p[2] ?? 0.7]),
+        pts: s.pts.map((p) => [(p[0] - ox) * k, (p[1] - oy) * k, p[2] ?? 0.7]),
         color: s.color || '#000000',
         widths: (p) => +(width * (0.7 + 0.45 * p[2])).toFixed(2),
       });
@@ -4226,7 +4289,7 @@
     obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
     obj(2, `<< /Type /Pages /Kids [${kids}] /Count ${N} >>`);
     pages.forEach((p, k) => {
-      const id = 3 + k * 3, W = +(PAGE_MM / 25.4 * 72).toFixed(2), H = +(W * PAGE_H / PAGE_W).toFixed(2);
+      const id = 3 + k * 3, W = +(PAGE_MM / 25.4 * 72 * (p.uw || PAGE_W) / PAGE_W).toFixed(2), H = +(W * (p.uh || PAGE_H) / (p.uw || PAGE_W)).toFixed(2);
       const content = enc.encode(`q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`);
       obj(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>`);
       obj(id + 1, `<< /Length ${content.length} >>`, content);
@@ -4262,7 +4325,7 @@
         showStatus(`PDF: Seite ${k + 1}/${list.length} …`);
         const cv = await pageCanvas(i, 1654);
         const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
-        pages.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: cv.width, h: cv.height });
+        pages.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: cv.width, h: cv.height, uw: pW(i), uh: pH(i) });
         cv.width = cv.height = 0;
       }
       showStatus('PDF fertig', 1500);
@@ -4490,7 +4553,7 @@
       nav.addEventListener('pointercancel', end);
       nav.addEventListener('click', (e) => { if (suppress) { e.stopPropagation(); e.preventDefault(); } }, true);
     })();
-    $('pagePrev').onclick = () => goToPage(Math.max(0, pageOf(page.scrollY + 5) - (page.scrollY % PAGE_H < 5 ? 1 : 0)));
+    $('pagePrev').onclick = () => goToPage(Math.max(0, pageOf(page.scrollY + 5) - (page.scrollY - pTop(pageOf(page.scrollY + 5)) < 5 ? 1 : 0)));
     $('pageNext').onclick = () => goToPage(Math.min(pageCount() - 1, pageOf(page.scrollY + 5) + 1));
     $('pbEraser').querySelectorAll('[data-em]').forEach((b) => { b.onclick = () => { state.settings.eraserMode = b.dataset.em; saveSettings(); syncPenUi(); }; });
     $('pbEraser').querySelectorAll('[data-es]').forEach((b) => { b.onclick = () => { state.settings.eraserSize = b.dataset.es; saveSettings(); syncPenUi(); }; });

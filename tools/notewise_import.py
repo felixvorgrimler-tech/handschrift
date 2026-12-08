@@ -8,11 +8,12 @@ Notewise-Notizen durch den neuen Stand; in der App bearbeitete oder neu geschrie
 
 Notewise legt in jeder PDF-Seite zuerst die Bilder ab (Papiervorlage, eingefügte Arbeitsblätter, Fotos) und
 danach jeden Stiftstrich als eigenen Block „q … RG … w … gs … cm x y m (x y l)* B Q“. Daraus wird:
-- je Seite die Striche als bearbeitbare Linien (App-Einheiten, Seite 1000 × 1414, A4),
+- je Seite die Striche als bearbeitbare Linien (App-Einheiten, Notewise-Seite 1000 × 1414),
 - je Seite ein Hintergrundbild ohne diese Striche (WebP), falls die Seite mehr als weißes Papier zeigt,
 - Ordner aus den Pfaden im ZIP, Notizen aus den PDF-Namen, ein Vorschaubild je Notiz.
 
-Andere Seitenformate (A3, Letter, quer) werden auf A4 eingepasst (ganze Breite bzw. ganze Höhe).
+Jede Seite behält ihre Größe wie in Notewise (Arbeitsblätter, Querformat, A3): Notewise-Seite (842 pt) = 1000 Einheiten,
+alle anderen im gleichen Maßstab, waagerecht mittig; die Größen stehen je Notiz in „sizes“.
 Notewise stellt jeder exportierten Notiz KI-„Übersicht“-Seiten und eine Trennseite („Der Canvas beginnt auf der
 nächsten Seite“) voran; die werden weggelassen.
 
@@ -116,7 +117,7 @@ def page_strokes(doc, pno, place, y_off):
     (dieselben Blöcke, die background() entfernt: nichts doppelt, nichts verloren). Notewise zerlegt einen
     Strich nach Stiftdruck in mehrere lückenlos anschließende Blöcke; die werden wieder verbunden."""
     page = doc[pno]
-    sc, ox, oy = place
+    sc, ox, oy = place[:3]
     to_page = page.transformation_matrix   # PDF-Koordinaten -> Seite (oben links)
     cache = {}
     pieces = []
@@ -168,7 +169,7 @@ def background(doc, pno, place):
         removed += n
         if n:
             doc.update_stream(xref, new)
-    sc, ox, oy = place
+    sc, ox, oy = place[:3]
     w_units = page.rect.width * sc
     zoom = BG_PX * (w_units / PAGE_W) / page.rect.width
     pix = doc[pno].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
@@ -180,11 +181,15 @@ def background(doc, pno, place):
     return (buf.getvalue(), [round(ox, 2), round(oy, 2), round(w_units, 2), round(page.rect.height * sc, 2)]), removed
 
 
+NW_PAGE_PT = 841.89   # Breite einer Notewise-Seite im Export (= PAGE_W in der App)
+
+
 def placement(page):
-    """Seite auf A4 (1000 × 1414) einpassen: Maßstab und Versatz."""
-    w, h = page.rect.width, page.rect.height
-    sc = min(PAGE_W / w, PAGE_H / h)
-    return sc, (PAGE_W - w * sc) / 2, 0.0
+    """Seite in ihrer eigenen Größe wie in Notewise: gleicher Maßstab für alle Seiten (Notewise-Seite = PAGE_W breit),
+    waagerecht mittig. Rückgabe: Maßstab, Versatz x, Versatz y (innerhalb der Seite), Breite, Höhe in Einheiten."""
+    sc = PAGE_W / NW_PAGE_PT
+    w, h = round(page.rect.width * sc, 2), round(page.rect.height * sc, 2)
+    return sc, round((PAGE_W - w) / 2, 2), 0.0, w, h
 
 
 def thumb(doc_orig, pno):
@@ -275,13 +280,15 @@ def main():
         if not parts.out:
             parts.start()
         nid = uuid.uuid4().hex[:12]
-        strokes, bgs = [], []
+        strokes, bgs, sizes, top = [], [], [], 0.0
         first = next((p + 1 for p in range(min(len(doc), 40)) if MARKER in doc[p].get_text()), 0)
         if first >= len(doc):
             first = 0
         for pno in range(first, len(doc)):
             place = placement(doc[pno])
-            ps = page_strokes(doc, pno, place, (pno - first) * PAGE_H)
+            ps = page_strokes(doc, pno, place, top)
+            sizes.append([place[3], place[4]])
+            top += place[4]
             strokes += ps
             bg, removed = background(doc, pno, place)
             if bg:
@@ -293,7 +300,7 @@ def main():
         stats['striche'] += len(strokes)
         parts.write(f'notes/{nid}.json', json.dumps({'strokes': strokes}, separators=(',', ':')).encode(), zipfile.ZIP_DEFLATED)
         npages = len(doc) - first
-        note = {'id': nid, 'title': title, 'src': name, 'folder': parent, 'pages': npages, 'backgrounds': bgs, 'thumb': thumb(orig, first)}
+        note = {'id': nid, 'title': title, 'src': name, 'folder': parent, 'pages': npages, 'sizes': sizes, 'backgrounds': bgs, 'thumb': thumb(orig, first)}
         if when is not None:
             note.update(modified=when, rank=rank)
         parts.add_note(note)
