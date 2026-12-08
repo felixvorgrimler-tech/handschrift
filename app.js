@@ -47,7 +47,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-08a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-08b';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -349,7 +349,7 @@
       this.base.width = this.canvas.width;
       this.base.height = this.canvas.height;
       // nach dem Drehen: Position in die neuen Grenzen holen
-      if (!this.opts.fixedHeight) {
+      if (!this.opts.fixedHeight && !this.opts.locked) {
         this.scrollY = Math.min(this.scrollY, this.maxScroll());
         this.scrollX = this.clampX(this.scrollX);
       }
@@ -371,7 +371,7 @@
 
     // Zoomen um einen Bildschirmpunkt (cx, cy): der Punkt darunter bleibt an seiner Stelle
     zoomAt(userZoom, cx, cy) {
-      if (this.opts.fixedHeight) return;
+      if (this.opts.fixedHeight || this.opts.locked) return;
       const r = this.canvas.getBoundingClientRect();
       const ux = (cx - r.left) / this.zoom + this.scrollX, uy = (cy - r.top) / this.zoom + this.scrollY;
       this.userZoom = Math.min(5, Math.max(this.minZoom(), userZoom));
@@ -426,7 +426,7 @@
     }
 
     scrollBy(dy, dx = 0, user = true) {
-      if (this.opts.fixedHeight) return false;
+      if (this.opts.fixedHeight || this.opts.locked) return false;
       // ganz unten weiter nach unten ziehen: Zug sammeln, ab einem Stück wird eine neue Seite angelegt
       if (user && this.opts.onPullPage && dy > 0 && this.scrollY >= this.maxScroll() - 0.5) {
         const now = performance.now();
@@ -460,7 +460,7 @@
     // ---- Kacheln: der Inhalt (Vorlage, Hintergrund, Striche) wird in Quadraten zu 512 Pixeln einmal
     //      fertig gezeichnet, beim Scrollen werden nur noch diese Bilder verschoben. Anders als ganze
     //      Seitenbilder passen sie auch gezoomt und im Querformat in den Speicher. ----
-    tileable() { return !!(this.opts.pages && this.opts.template); }
+    tileable() { return !!(this.opts.pages && this.opts.template && !this.opts.locked); }
     dropTiles(b) {
       this.sIdxDirty = true;
       if (!this.tiles) return;
@@ -660,6 +660,20 @@
         b.fillStyle = 'rgba(47, 95, 208, .08)';
         b.fillRect(this.marker.x, this.marker.y - st.lineSpacing * 0.8, rightEdge() - this.marker.x, st.lineSpacing * 0.85);
       }
+      // Zoom-Fenster selbst: blauer Rand rechts (dort weiterschreiben → springt weiter)
+      if (this.opts.marginZone) {
+        const vw = this.canvas.clientWidth / this.zoom, m = this.opts.marginZone();
+        b.fillStyle = 'rgba(47, 111, 224, .10)'; b.fillRect(this.scrollX + vw * (1 - m), top, vw * m, bottom - top);
+        b.strokeStyle = 'rgba(47, 111, 224, .5)'; b.lineWidth = 1.5 / this.zoom;
+        b.beginPath(); b.moveTo(this.scrollX + vw * (1 - m), top); b.lineTo(this.scrollX + vw * (1 - m), bottom); b.stroke();
+      }
+      // Rahmen des Zoom-Fensters (was unten vergrößert zu sehen ist)
+      const zb = this.opts.zoomBox && this.opts.zoomBox.get();
+      if (zb) {
+        b.fillStyle = 'rgba(47, 111, 224, .07)'; b.fillRect(zb.x, zb.y, zb.w, zb.h);
+        b.strokeStyle = '#2f6fe0'; b.lineWidth = 2 / this.zoom; b.strokeRect(zb.x, zb.y, zb.w, zb.h);
+        b.fillStyle = 'rgba(47, 111, 224, .18)'; b.fillRect(zb.x + zb.w * (1 - zb.margin), zb.y, zb.w * zb.margin, zb.h);
+      }
       // Hinweis beim Weiterziehen am Ende: neue Seite
       if (this.pull > 0 && performance.now() - this.pullT < 450) {
         const f = Math.min(1, this.pull / 160), d = this.dpr;
@@ -833,6 +847,8 @@
         if (tape) { this.toggleTape(tape); info.mode = 'none'; return; }
         info.mode = 'pan'; return;
       }
+      // Zoom-Fenster offen: im Rahmen ziehen verschiebt ihn
+      if (this.opts.zoomBox && this.opts.zoomBox.hit(p)) { info.mode = 'zbox'; return; }
       // Lineal: mit dem Finger verschieben, am runden Griff drehen
       if (this.ruler && !this.opts.fixedHeight && e.pointerType !== 'pen') {
         const hit = this.rulerHit(p);
@@ -1093,6 +1109,11 @@
         this.scheduleRender(true);
         return;
       }
+      if (info.mode === 'zbox') {
+        this.opts.zoomBox.move((e.clientX - info.lastClient[0]) / this.zoom, (e.clientY - info.lastClient[1]) / this.zoom);
+        info.lastClient = [e.clientX, e.clientY];
+        return;
+      }
       if (info.mode === 'pan' || info.mode === 'tap-or-pan') {
         const dx = (e.clientX - info.lastClient[0]) / this.zoom;
         const dy = (e.clientY - info.lastClient[1]) / this.zoom;
@@ -1164,6 +1185,7 @@
       const info = this.pointers.get(e.pointerId);
       this.pointers.delete(e.pointerId);
       if (!info) return;
+      if (info.mode === 'zbox') { this.opts.zoomBox.end(); return; }
       if (info.mode === 'pinch') {
         // der verbleibende Finger verschiebt nur noch (kein Strich, kein Antippen)
         this.pinch = null;
@@ -1536,6 +1558,7 @@
   }
 
   async function openNote(id) {
+    zoomWin(false);
     if (state.noteId) { rememberView(); await saveNow(); }
     state.noteId = id;
     const n = noteById(id);
@@ -1748,6 +1771,7 @@
   // ---- Ansichten ----
   function showLibrary() {
     if (finishText) finishText();
+    zoomWin(false);
     rememberView();
     saveNow();
     document.body.classList.add('in-library');
@@ -2953,6 +2977,118 @@
     page.render();
   }
 
+
+  // ---------------- Zoom-Fenster (wie GoodNotes) ----------------
+  // Oben die normale Seite mit einem Rahmen, unten derselbe Bereich stark vergrößert zum Schreiben.
+  // Schreibt man in den blauen Rand rechts, springt der Rahmen kurz danach weiter, am Zeilenende in die nächste Zeile.
+  const ZW = { on: false, x: 0, y: 0, w: 260, margin: 0.22 };
+  let zp = null, zwTimer = 0;
+  const zwH = () => (zp && zp.zoom ? zp.canvas.clientHeight / zp.zoom : 70);
+  const zwBox = {
+    get: () => (ZW.on ? { x: ZW.x, y: ZW.y, w: ZW.w, h: zwH(), margin: ZW.margin } : null),
+    hit: (p) => ZW.on && p[0] >= ZW.x && p[0] <= ZW.x + ZW.w && p[1] >= ZW.y && p[1] <= ZW.y + zwH(),
+    move: (dx, dy) => { ZW.x += dx; ZW.y += dy; zwApply(false); },
+    end: () => { zwSnap(); zwApply(true); },
+  };
+  // ganz rechts: der Schreibbereich (ohne blauen Rand) endet am rechten Seitenrand
+  const zwMaxX = () => rightEdge() + 6 - ZW.w * (1 - ZW.margin);
+  function zwClamp() {
+    ZW.w = Math.min(600, Math.max(120, ZW.w));
+    ZW.x = Math.min(zwMaxX(), Math.max(-10, ZW.x));
+    ZW.y = Math.min(pageCount() * PAGE_H - zwH(), Math.max(0, ZW.y));
+  }
+  // eine Linie auf drei Viertel der Rahmenhöhe (dort schreibt man)
+  function zwSnap() {
+    const h = zwH(), base = snapToLine([ZW.x, ZW.y + 0.75 * h]).y;
+    ZW.y = base - 0.75 * h;
+  }
+  function zwApply(full) {
+    if (!zp) return;
+    zwClamp();
+    zp.userZoom = PAGE_W / ZW.w;
+    zp.zoom = zp.fit * zp.userZoom;
+    zp.scrollX = ZW.x; zp.scrollY = ZW.y;
+    zp.scheduleRender();
+    // Rahmen oben immer sichtbar halten
+    const vis = page.visibleHeight() / page.zoom, visW = page.canvas.clientWidth / page.zoom, h = zwH();
+    if (full) {
+      let dy = 0, dx = 0;
+      if (ZW.y < page.scrollY + 10) dy = ZW.y - page.scrollY - vis * 0.25;
+      else if (ZW.y + h > page.scrollY + vis - 10) dy = ZW.y + h - page.scrollY - vis * 0.6;
+      if (visW < PAGE_W) {
+        if (ZW.x < page.scrollX) dx = ZW.x - page.scrollX - 20;
+        else if (ZW.x + ZW.w > page.scrollX + visW) dx = ZW.x + ZW.w - page.scrollX - visW + 20;
+      }
+      if (dx || dy) page.scrollBy(dy, dx, false);
+    }
+    page.scheduleRender(true);
+  }
+  function zwNextLine() {
+    const h = zwH(), base = snapToLine([ZW.x, ZW.y + 0.75 * h]).y;
+    ZW.x = leftEdge() - 8;
+    ZW.y = nextLineY(base) - 0.75 * h;
+    zwApply(true);
+  }
+  function zwShift(f) {
+    if (f > 0 && ZW.x >= zwMaxX() - 2) return zwNextLine();   // schon am Zeilenende
+    ZW.x = Math.min(zwMaxX(), ZW.x + ZW.w * f);
+    zwApply(true);
+  }
+  // nach einem Strich im blauen Rand: kurz warten (Wort fertig schreiben), dann weiterspringen
+  function zwAfterStroke(st) {
+    clearTimeout(zwTimer);
+    const b = st.bounds;
+    if (!b || b.x1 < ZW.x + ZW.w * (1 - ZW.margin)) return;
+    zwTimer = setTimeout(() => {
+      if (ZW.x >= zwMaxX() - 2) zwNextLine();   // am Zeilenende: nächste Zeile
+      else { ZW.x = Math.min(zwMaxX(), b.x1 - ZW.w * 0.12); zwApply(true); }
+    }, 650);
+  }
+  function zoomWin(on) {
+    on = on ?? !ZW.on;
+    if (on === ZW.on) return;
+    ZW.on = on;
+    clearTimeout(zwTimer);
+    document.body.classList.toggle('zoomwin', on);
+    $('zoomWin').hidden = !on;
+    $('btnZoomWin').classList.toggle('active', on);
+    if (!on) { page.scheduleRender(true); return; }
+    if (!zp) {
+      zp = new Surface($('zoomCanvas'), {
+        settings: () => state.settings,
+        tool: () => (state.tool === 'eraser' ? 'eraser' : PEN_TOOLS.includes(state.tool) ? state.tool : state.lastPen),
+        ink: () => penInk(),
+        shape: () => state.shape,
+        locked: true,
+        marginZone: () => ZW.margin,
+        pages: () => pageCount(),
+        background: (i) => pageBackground(i),
+        template: (i) => tplOf(currentNote(), i),
+        btnErases: (code) => penBtnAct(code) === 'eraser',
+        onPenButton: (code) => penButton(code),
+        onStroke: (st) => {
+          pushAction({ type: 'add', strokes: [st] });
+          page.addToTiles(st); page.sIdxDirty = true; page.scheduleRender(true);
+          zwAfterStroke(st);
+        },
+        onErase: (removed, added) => {
+          pushAction(added && added.length ? { type: 'swap', removed, added } : { type: 'remove', strokes: removed });
+          for (const q of [...removed, ...(added || [])]) page.dropTiles(q.bounds || Ink.strokeBounds(q));
+          page.scheduleRender(true);
+        },
+      });
+      // dieselben Striche wie die Seite (auch wenn die Liste dort neu zugewiesen wird)
+      Object.defineProperty(zp, 'strokes', { get: () => page.strokes, set: (v) => { page.strokes = v; }, configurable: true });
+      $('zoomCanvas').addEventListener('pointerdown', () => clearTimeout(zwTimer));
+    }
+    // Start: aktuelle Ansicht, erste Zeile im oberen Drittel, am linken Rand
+    zp.resize();
+    ZW.x = leftEdge() - 8;
+    ZW.y = page.scrollY + page.visibleHeight() / page.zoom * 0.3;
+    zwSnap();
+    zwApply(true);
+  }
+
   function toggleRuler() {
     if (page.ruler) page.ruler = null;
     else {
@@ -3975,9 +4111,10 @@
       onTap: (p) => (state.tool === 'textbox' ? textboxTap(p) : state.tool === 'sticky' ? stickyTap(p) : state.tool === 'table' ? insertTable(p) : openTextPanel(p)),
       readOnly: () => state.readOnly,
       pages: () => pageCount(),
-      onView: (sf) => updatePill(sf),
+      onView: (sf) => { updatePill(sf); if (ZW.on && zp) zp.scheduleRender(); },
       background: (i) => pageBackground(i),
       template: (i) => tplOf(currentNote(), i),
+      zoomBox: zwBox,
     });
     pad = new Surface($('pad'), {
       settings: () => state.settings,
@@ -4043,6 +4180,13 @@
     };
     $('btnMore').onclick = () => moreMenu($('btnMore'));
     $('btnRuler').onclick = toggleRuler;
+    $('btnZoomWin').onclick = () => zoomWin();
+    $('zwClose').onclick = () => zoomWin(false);
+    $('zwLeft').onclick = () => zwShift(-0.5);
+    $('zwRight').onclick = () => zwShift(0.5);
+    $('zwLine').onclick = () => zwNextLine();
+    $('zwBigger').onclick = () => { ZW.w /= 1.2; zwApply(true); };
+    $('zwSmaller').onclick = () => { ZW.w *= 1.2; zwApply(true); };
     $('pagePillPg').onclick = gotoPagePrompt;
     $('zoomNo').onclick = () => { const r = page.canvas.getBoundingClientRect(); page.zoomAt(1, r.left + r.width / 2, r.top + r.height / 2); };
     $('btnMic').onclick = toggleMic;

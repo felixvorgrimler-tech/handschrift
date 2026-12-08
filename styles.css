@@ -526,3 +526,15 @@ body.with-claude #stage { right: 0; }
 #aiBox .btn.primary { background: #c96442; color: #fff; }
 .cmsg .cthumb { display: block; max-width: 180px; max-height: 140px; border-radius: 6px; margin-bottom: 6px; background: #fff; }
 .cmsg .cins { margin-top: 6px; border-radius: 12px; padding: 4px 10px; font-size: 12.5px; border: 1px solid #4a4d54; background: #1f2023; color: #e4e6ea; }
+
+/* Zoom-Fenster: unten vergrößert schreiben */
+#zoomWin { position: fixed; left: 0; right: 0; bottom: 0; height: 36vh; min-height: 180px; z-index: 11; display: flex; flex-direction: column;
+  background: #fff; border-top: 2px solid #2f6fe0; box-shadow: 0 -6px 20px rgba(0,0,0,.25); }
+#zoomWin[hidden] { display: none; }
+body.zoomwin #stage { bottom: max(36vh, 180px); }
+#zoomWin .zw-bar { display: flex; align-items: center; gap: 4px; padding: 4px 8px; background: #26282c; color: #e4e6ea; }
+#zoomWin .zw-bar button { background: none; border: none; color: #e4e6ea; font-size: 15px; padding: 5px 11px; border-radius: 10px; }
+#zoomWin .zw-bar button:active { background: rgba(255,255,255,.12); }
+#zoomWin .zw-bar .sep { width: 1px; height: 18px; background: #4a4d54; margin: 0 4px; }
+#zoomWin .zw-bar .grow { flex: 1; }
+#zoomCanvas { flex: 1; display: block; width: 100%; min-height: 0; touch-action: none; }

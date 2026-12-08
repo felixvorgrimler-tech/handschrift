@@ -84,6 +84,7 @@
     <button data-tool="sticky" class="tb tool" title="Haftnotiz"><svg viewBox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5V14l-6 6H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M14 20v-4.5a1.5 1.5 0 0 1 1.5-1.5H20"/></svg></button>
     <button data-tool="table" class="tb tool" title="Tabelle"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10M15 9.5v10"/></svg></button>
     <button id="btnRuler" class="tb toggle" title="Lineal"><svg viewBox="0 0 24 24"><path d="M3 16L16 3l5 5L8 21z"/><path d="M7 12l2 2M10 9l2 2M13 6l2 2"/></svg></button>
+    <button id="btnZoomWin" class="tb toggle" title="Zoom-Fenster: unten vergrößert schreiben"><svg viewBox="0 0 24 24"><rect x="3" y="3.5" width="18" height="17" rx="2.5"/><path d="M3 13h18"/><rect x="7" y="6" width="6" height="4" rx=".8" class="hl"/><path d="M6 17c1.5-1.5 2.5 1 4 0s2-1.5 3.5-.2"/></svg></button>
     <button data-tool="laser" class="tb tool" title="Laserpointer"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></button>
     <button id="btnMic" class="tb toggle" title="Sprachaufnahme"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
     <button data-tool="text" class="tb tool" title="Text in deiner Handschrift"><svg viewBox="0 0 24 24"><path d="M4 6h9M8.5 6v12"/><path d="M14 17c2-1 3-5 4.5-5s-.5 5 1.5 5" /></svg></button>
@@ -225,6 +226,19 @@
 <div id="pageNav"><button id="pagePrev" title="Vorige Seite"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
   <button id="pageNext" title="Nächste Seite"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></div>
 
+<div id="zoomWin" hidden>
+  <div class="zw-bar">
+    <button id="zwLeft" title="Rahmen nach links">◀</button>
+    <button id="zwRight" title="Rahmen nach rechts">▶</button>
+    <button id="zwLine" title="Nächste Zeile">↵ Zeile</button>
+    <span class="sep"></span>
+    <button id="zwSmaller" title="Kleiner (mehr auf einmal)">−</button>
+    <button id="zwBigger" title="Größer (näher dran)">+</button>
+    <span class="grow"></span>
+    <button id="zwClose" title="Zoom-Fenster schließen">✕</button>
+  </div>
+  <canvas id="zoomCanvas"></canvas>
+</div>
 <main id="stage">
   <canvas id="page"></canvas>
   <div id="pagePill"><button class="pg" id="pagePillPg" title="Gehe zu Seite"><b id="pageNo">1</b><i id="pageTot">1</i></button><button id="zoomNo" title="Zoom zurücksetzen">100%</button></div>
