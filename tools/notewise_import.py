@@ -13,9 +13,16 @@ danach jeden Stiftstrich als eigenen Block „q … RG … w … gs … cm x y m
 - Ordner aus den Pfaden im ZIP, Notizen aus den PDF-Namen, ein Vorschaubild je Notiz.
 
 Andere Seitenformate (A3, Letter, quer) werden auf A4 eingepasst (ganze Breite bzw. ganze Höhe).
+Notewise stellt jeder exportierten Notiz KI-„Übersicht“-Seiten und eine Trennseite („Der Canvas beginnt auf der
+nächsten Seite“) voran; die werden weggelassen.
+
+Reihenfolge und Datum wie in Notewise: HW_ORDER=<datei.json> mit {"Ordnerpfad": [[Titel, "Heute, 21:14"], …], …}
+(abgelesen in der Notewise-Ansicht „Zuletzt geöffnet“; "" = oberste Ebene, Ordner stehen mit drin). Stichtag für
+„Heute“, „Gestern“, Wochentage: HW_TODAY=JJJJ-MM-TT (Standard: heute).
+
 Ausgabe-ZIP: manifest.json, notes/<id>.json (Striche), bg/<id>/<seite>.webp (Hintergründe).
 """
-import io, json, os, re, sys, uuid, zipfile
+import datetime as dt, io, json, os, re, sys, uuid, zipfile
 import pymupdf
 from PIL import Image
 
@@ -23,6 +30,61 @@ PAGE_W, PAGE_H = 1000, 1414
 BG_PX = int(os.environ.get('HW_BG_PX', 2000))   # Breite der Hintergrundbilder für eine ganze Seite
 STROKE_BLOCK = re.compile(
     rb'q\s+([-\d.\s]+)rg\s+([-\d.\s]+)RG\s+([-\d.]+)\s+w\s+\d\s+J\s+\d\s+j\s+/(\w+)\s+gs\s+([-\d.\s]+)cm\s+([-\d.\s]+m(?:\s+[-\d.\s]+l)*)\s+B\s+Q\s?')
+
+
+MONTHS = ['jan', 'feb', 'm', 'apr', 'mai', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dez']
+WEEKDAYS = ['montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag', 'sonntag']
+MARKER = 'Der Canvas beginnt'
+
+
+def parse_when(text, today):
+    """Notewise-Zeitangabe („Heute, 21:14“, „Donnerstag, 07:48“, „9. Nov., 19:46“, „26. Sept. 2025, 12:40“)
+    -> Millisekunden seit 1970 (Ortszeit) oder None."""
+    m = re.match(r'\s*(.+?),\s*(\d{1,2}):(\d{2})\s*$', text or '')
+    if not m:
+        return None
+    day, hh, mm = m.group(1).strip().lower(), int(m.group(2)), int(m.group(3))
+    if day == 'heute':
+        d = today
+    elif day == 'gestern':
+        d = today - dt.timedelta(days=1)
+    elif day in WEEKDAYS:
+        back = (today.weekday() - WEEKDAYS.index(day)) % 7 or 7
+        d = today - dt.timedelta(days=back)
+    else:
+        m2 = re.match(r'(\d{1,2})\.\s*([^\s.]+)\.?\s*(\d{4})?', day)
+        if not m2:
+            return None
+        mon = m2.group(2)
+        idx = next((i for i, k in enumerate(MONTHS) if k != 'm' and mon.startswith(k)), None)
+        if idx is None and mon.startswith('m'):
+            idx = 2   # „März“ (auch mit kaputtem ä)
+        if idx is None:
+            return None
+        d = dt.date(int(m2.group(3) or today.year), idx + 1, int(m2.group(1)))
+    return int(dt.datetime(d.year, d.month, d.day, hh, mm).timestamp() * 1000)
+
+
+def load_order(path, today):
+    """{Ordnerpfad: [(Titel, ms, Rang), …]} aus der HW_ORDER-Datei."""
+    if not path:
+        return {}
+    raw = json.load(open(path, encoding='utf-8'))
+    return {k: [(t, parse_when(w, today), i) for i, (t, w, *_) in enumerate(v)] for k, v in raw.items()}
+
+
+def lookup(order, folder_key, title):
+    """Datum und Rang aus der Notewise-Liste holen. Gleichnamige Notizen exportiert Notewise als „Titel (1)“ usw.;
+    die n-te Kopie bekommt den n-ten Eintrag dieses Namens. Rückgabe: (Anzeigename, ms, Rang)."""
+    lst = order.get(folder_key, [])
+    base, k = title, 0
+    m = re.match(r'(.+) \((\d+)\)$', title)
+    if m and not any(t == title for t, *_ in lst):
+        base, k = m.group(1), int(m.group(2))
+    hits = [e for e in lst if e[0] == base]
+    if len(hits) > k:
+        return base, hits[k][1], hits[k][2]
+    return title, None, None
 
 
 def zipname(info):
@@ -126,7 +188,7 @@ def placement(page):
 
 
 def thumb(doc_orig, pno):
-    page = doc_orig[0 if pno is None else pno]
+    page = doc_orig[pno]
     zoom = 160 / page.rect.width
     pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
     img = Image.frombytes('RGB', (pix.width, pix.height), pix.samples)
@@ -141,6 +203,7 @@ class Parts:
     def __init__(self, dst, limit_mb, set_id, folders):
         self.dst, self.limit, self.set, self.folders = dst, limit_mb * 1e6, set_id, folders
         self.files, self.n, self.out = [], 0, None
+        self.stamp = int(__import__('time').time() * 1000)   # Bezugszeit für die Notewise-Reihenfolge (Rang -> „geöffnet“)
 
     def name(self, i):
         root, ext = os.path.splitext(self.dst)
@@ -173,7 +236,7 @@ class Parts:
     def close(self):
         self.finish()
         for i, (out, notes) in enumerate(self.files, 1):
-            manifest = {'format': 'handschrift-import', 'version': 2, 'set': self.set, 'part': i, 'parts': len(self.files),
+            manifest = {'format': 'handschrift-import', 'version': 2, 'set': self.set, 'stamp': self.stamp, 'part': i, 'parts': len(self.files),
                         'folders': list(self.folders.values()), 'notes': notes}
             out.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False), compress_type=zipfile.ZIP_DEFLATED)
             out.close()
@@ -185,6 +248,8 @@ def main():
     filters = sys.argv[3:]
     z = zipfile.ZipFile(src)
     folders = {}
+    today = dt.date.fromisoformat(os.environ['HW_TODAY']) if os.environ.get('HW_TODAY') else dt.date.today()
+    order = load_order(os.environ.get('HW_ORDER'), today)
     parts = Parts(dst, float(os.environ.get('HW_PART_MB', 0)), uuid.uuid4().hex[:12], folders)
     stats = {'notizen': 0, 'seiten': 0, 'striche': 0, 'hintergruende': 0}
     for info in z.infolist():
@@ -197,8 +262,13 @@ def main():
             key = '/'.join(segs[:i + 1])
             if key not in folders:
                 folders[key] = {'id': uuid.uuid4().hex[:12], 'name': fname, 'parent': parent}
+                _, when, rank = lookup(order, '/'.join(segs[:i]), fname)
+                if when is not None:
+                    folders[key].update(modified=when, rank=rank)
             parent = folders[key]['id']
-        title = os.path.splitext(segs[-1])[0]
+        title, when, rank = lookup(order, '/'.join(segs[:-1]), os.path.splitext(segs[-1])[0])
+        if order and when is None:
+            print('  ! nicht in der Notewise-Liste:', name, flush=True)
         data = z.read(info)
         doc = pymupdf.open(stream=data, filetype='pdf')
         orig = pymupdf.open(stream=data, filetype='pdf')
@@ -206,23 +276,29 @@ def main():
             parts.start()
         nid = uuid.uuid4().hex[:12]
         strokes, bgs = [], []
-        for pno in range(len(doc)):
+        first = next((p + 1 for p in range(min(len(doc), 40)) if MARKER in doc[p].get_text()), 0)
+        if first >= len(doc):
+            first = 0
+        for pno in range(first, len(doc)):
             place = placement(doc[pno])
-            ps = page_strokes(doc, pno, place, pno * PAGE_H)
+            ps = page_strokes(doc, pno, place, (pno - first) * PAGE_H)
             strokes += ps
             bg, removed = background(doc, pno, place)
             if bg:
                 img, rect = bg
-                parts.write(f'bg/{nid}/{pno}.webp', img, zipfile.ZIP_STORED)
-                bgs.append({'page': pno, 'rect': rect})
+                parts.write(f'bg/{nid}/{pno - first}.webp', img, zipfile.ZIP_STORED)
+                bgs.append({'page': pno - first, 'rect': rect})
                 stats['hintergruende'] += 1
             stats['seiten'] += 1
         stats['striche'] += len(strokes)
         parts.write(f'notes/{nid}.json', json.dumps({'strokes': strokes}, separators=(',', ':')).encode(), zipfile.ZIP_DEFLATED)
-        note = {'id': nid, 'title': title, 'folder': parent, 'pages': len(doc), 'backgrounds': bgs, 'thumb': thumb(orig, 0)}
+        npages = len(doc) - first
+        note = {'id': nid, 'title': title, 'src': name, 'folder': parent, 'pages': npages, 'backgrounds': bgs, 'thumb': thumb(orig, first)}
+        if when is not None:
+            note.update(modified=when, rank=rank)
         parts.add_note(note)
         stats['notizen'] += 1
-        print(f'{name}: {len(doc)} Seiten, {len(strokes)} Striche, {len(bgs)} Hintergründe', flush=True)
+        print(f'{name}: {npages} Seiten (ab {first + 1}), {len(strokes)} Striche, {len(bgs)} Hintergründe', flush=True)
     files = parts.close()
     print('fertig', stats, len(folders), 'Ordner')
     for f in files:

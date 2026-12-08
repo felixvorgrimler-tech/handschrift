@@ -47,7 +47,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-08g';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-08h';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -1824,6 +1824,8 @@
 
   function libGo(folder, filter = 'all') {
     lib.folder = folder; lib.filter = filter; lib.search = ''; lib.select = null;
+    const fo = folder && folderById(folder);
+    if (fo) { fo.opened = Date.now(); saveLibrary(); }   // wie Notewise: betretener Ordner rückt nach vorn
     $('libSearch').value = ''; $('libSearch').hidden = true;
     renderLibrary();
     $('libScroll').scrollTop = 0;
@@ -1907,20 +1909,26 @@
       folders = state.folders.filter((f) => f.parent === lib.folder);
       notes = liveNotes().filter((n) => n.folder === lib.folder);
     }
-    folders = [...folders].sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }));
     if (lib.folder !== 'recent' || q) notes = sortNotes(notes);
     const trashView = lib.folder === null && lib.filter === 'trash' && !q;
+    // Ordner bekommen Werte wie Notizen (eigene aus Notewise/zuletzt betreten, sonst vom neuesten Inhalt)
+    const fval = (f, k) => f[k] || Math.max(0, ...liveNotes().filter((n) => n.folder === f.id).map((n) => n[k] || n.updated || 0));
+    const fakes = folders.map((f) => ({ f, title: f.name, opened: fval(f, 'opened'), updated: fval(f, 'updated'), created: f.created || fval(f, 'updated') }));
+    // wie in Notewise: Ordner und Notizen in einer gemeinsamen Reihenfolge
+    const items = lib.folder === 'recent' && !q ? notes : sortNotes([...fakes, ...notes]);
 
     const grid = $('libGrid');
     grid.innerHTML = '';
-    const when = (x) => fmtWhen(lib.sort === 'updated' ? x.updated : lib.sort === 'created' ? x.created : (x.opened || x.updated || x.created));
-    for (const f of folders) {
+    // Notewise zeigt auf den Karten das Änderungsdatum (auch bei „Zuletzt geöffnet“)
+    const when = (x) => fmtWhen(lib.sort === 'created' ? x.created : (x.updated || x.created));
+    for (const it of items) {
+      if (!it.f) { noteCard(it); continue; }
+      const f = it.f;
       const count = liveNotes().filter((n) => n.folder === f.id).length + state.folders.filter((x) => x.parent === f.id).length;
       const card = document.createElement('div');
       card.className = 'card folder';
       card.style.setProperty('--fc', f.color || FOLDER_COLORS[0]);
-      const last = Math.max(0, ...liveNotes().filter((n) => n.folder === f.id).map((n) => n.opened || n.updated || 0));
-      card.innerHTML = `<div class="head"><div class="when">${fmtWhen(last)}</div><div class="name"></div><button class="more" title="Mehr">•••</button></div>
+      card.innerHTML = `<div class="head"><div class="when">${when(it)}</div><div class="name"></div><button class="more" title="Mehr">•••</button></div>
         <div class="flap"></div><div class="count">${count} ${count === 1 ? 'Element' : 'Elemente'}</div>`;
       card.querySelector('.name').textContent = f.name;
       card.onclick = (e) => {
@@ -1930,7 +1938,7 @@
       };
       grid.appendChild(card);
     }
-    for (const n of notes) {
+    function noteCard(n) {
       const card = document.createElement('div');
       card.className = 'card note' + (lib.select && lib.select.has(n.id) ? ' picked' : '');
       card.innerHTML = `<div class="head"><div class="when"></div><div class="name"></div><button class="more" title="Mehr">•••</button></div>
@@ -2160,13 +2168,15 @@
         ex = { id: uid(), name: f.name, parent, color: FOLDER_COLORS[state.folders.length % FOLDER_COLORS.length] };
         state.folders.push(ex);
       }
+      if (f.modified) ex.updated = f.modified;
+      if (f.rank != null && manifest.stamp) ex.opened = manifest.stamp - f.rank * 60000;
       fmap.set(f.id, ex.id);
     }
     // Gesamtstand aus Notewise (manifest.set): frühere Notewise-Notizen, die in der App nicht weiterbearbeitet
     // wurden, kommen in den Papierkorb und werden durch den neuen Stand ersetzt. In der App bearbeitete oder
     // neu geschriebene Notizen bleiben unangetastet.
     const set = manifest.set || null;
-    const edited = (n) => (n.updated || 0) - (n.importedAt || n.created || 0) > 5000;
+    const edited = (n) => (n.updated || 0) - (n.importedAt || n.created || 0) > 5000;   // Notewise-Datum liegt vor importedAt
     let kept = [], replaced = 0;
     if (set) {
       const old = state.notes.filter((n) => n.imported && !n.trashed && n.importSet !== set);
@@ -2187,8 +2197,8 @@
     for (const m of manifest.notes) {
       const folder = m.folder ? fmap.get(m.folder) : null;
       // schon einmal importiert (gleicher Name im gleichen Ordner, aus demselben Import) → überspringen
-      if (state.notes.some((n) => n.title === m.title && n.folder === folder && n.imported && !n.trashed
-        && (set ? n.importSet === set : true))) { skipped++; continue; }
+      if (state.notes.some((n) => (m.src && n.importSrc ? n.importSrc === m.src : n.title === m.title) && n.folder === folder
+        && n.imported && !n.trashed && (set ? n.importSet === set : true))) { skipped++; continue; }
       const head = `Importiere „${m.title}“ (${done + skipped + 1}/${manifest.notes.length})`;
       showStatus(`${head}: Schrift …`);
       const id = uid();
@@ -2208,9 +2218,12 @@
         }
       }
       const now = Date.now();
-      const note = { id, title: m.title, folder, created: m.created || now, updated: m.modified || now, importedAt: now, opened: 0,
+      // Notewise-Reihenfolge „Zuletzt geöffnet“ über den Rang nachbilden (Bezugszeit der Umwandlung, minutenweise davor)
+      const opened = m.rank != null && manifest.stamp ? manifest.stamp - m.rank * 60000 : 0;
+      const note = { id, title: m.title, folder, created: m.created || m.modified || now, updated: m.modified || now, importedAt: now, opened,
         pages: m.pages, thumb: m.thumb, backgrounds: m.backgrounds, imported: true };
       if (set) note.importSet = set;
+      if (m.src) note.importSrc = m.src;
       state.notes.push(note);
       await saveLibrary();
       done++;
