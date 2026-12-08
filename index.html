@@ -426,7 +426,12 @@
     </div>
     <div class="model-box">
       <b>Claude fragen</b>
-      <p class="hint small">Für das Claude-Fenster: eigener API-Schlüssel von console.anthropic.com (wird separat nach Verbrauch
+      <p class="hint small"><b>Über dein Claude-Abo (empfohlen):</b> Heimserver mit Claude Code (Anleitung im Ordner
+        <code>bruecke/</code> des Projekts). Adresse und Schlüssel zeigt das Installationsskript an.</p>
+      <input id="setBridgeUrl" type="url" autocomplete="off" placeholder="https://server.tailnet.ts.net">
+      <input id="setBridgeKey" type="password" autocomplete="off" placeholder="Schlüssel vom Server">
+      <div class="row"><button id="bridgeTest" class="btn">Verbindung prüfen</button> <span id="bridgeInfo" class="hint small"></span></div>
+      <p class="hint small">Oder, falls kein Heimserver eingetragen ist: eigener API-Schlüssel von console.anthropic.com (wird separat nach Verbrauch
         abgerechnet, nicht über ein Claude-Abo). Er wird nur auf diesem Gerät gespeichert und nur an api.anthropic.com geschickt.</p>
       <input id="setClaudeKey" type="password" autocomplete="off" placeholder="sk-ant-…">
     </div>

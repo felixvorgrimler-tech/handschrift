@@ -47,7 +47,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-08c';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-08d';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2734,15 +2734,65 @@
 
   // Nachricht an Claude schicken (Text + optional ein Bild als JPEG-Base64 oder Funktion, die es liefert)
   // thumb: kleines Vorschaubild (Data-URL) für die eigene Sprechblase
+  function claudeSystem() {
+    const n = currentNote();
+    return 'Du hilfst einem Schüler bei Fragen zu seinen Notizen (handschriftliche Mitschriften, Arbeitsblätter, '
+      + `Schulbuchseiten). Die Notiz heißt „${n ? n.title : ''}“. Wenn ein Bild einer Seite oder ein Ausschnitt dabei ist, `
+      + 'beziehe dich darauf. Ist auf einem Ausschnitt eine klare Aufgabe zu sehen und gibt es keine andere Anweisung, '
+      + 'dann löse genau diese Aufgabe vollständig mit kurzem, nachvollziehbarem Lösungsweg. '
+      + 'Antworte auf Deutsch, klar und eher knapp; ohne Markdown-Tabellen. Schreibe Formeln mit Unicode-Zeichen '
+      + '(x², √, π, ·, ≤, →, Brüche als a/b), nicht in LaTeX.';
+  }
+
+  // ---- Heimserver (Brücke zu Claude Code, läuft über das eigene Claude-Abo) ----
+  async function bridgeConf() {
+    const b = await Store.get('bridge');
+    return b && b.url && b.key ? b : null;
+  }
+  async function bridgeAsk(b, payload) {
+    let r;
+    try {
+      r = await fetch(b.url.replace(/\/+$/, '') + '/frage', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + b.key, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+    } catch (e) {
+      throw new Error('Heimserver nicht erreichbar (aus, oder Tailscale auf dem Tablet nicht verbunden?).');
+    }
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) throw new Error('Der Heimserver kennt den Schlüssel nicht. Bitte in den Einstellungen prüfen.');
+    if (!r.ok) throw new Error('Fehler vom Heimserver: ' + (j.error || r.status));
+    return j;
+  }
+
   async function claudeSend({ text, label, image, thumb }) {
     if (claudeBusy) return;
-    const key = await Store.get('claudeKey');
-    if (!key) { claudeBubble('info', 'Bitte zuerst in den Einstellungen unter „Claude fragen“ deinen Claude-API-Schlüssel eintragen.'); return; }
+    const key = await Store.get('claudeKey'), bridge = await bridgeConf();
+    if (!key && !bridge) { claudeBubble('info', 'Bitte zuerst in den Einstellungen unter „Claude fragen“ deinen Heimserver oder einen API-Schlüssel eintragen.'); return; }
     claudeBusy = true;
     $('claudeSend').disabled = true;
     const mine = claudeBubble('user', label || text);
     if (thumb) { const im = document.createElement('img'); im.src = thumb; im.className = 'cthumb'; mine.prepend(im); }
     const out = claudeBubble('assistant', '…');
+    if (bridge) {
+      try {
+        const img = image ? (typeof image === 'function' ? await image() : image) : null;
+        // bisheriges Gespräch als Text mitgeben (Claude Code merkt sich nichts zwischen den Anfragen)
+        const prev = claudeHistory.map((m) => (m.role === 'user' ? 'Schüler: ' : 'Du: ')
+          + (typeof m.content === 'string' ? m.content : m.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n'))).join('\n\n');
+        out.textContent = 'Claude denkt nach (über deinen Heimserver) …';
+        const r = await bridgeAsk(bridge, { mode: 'chat', image: img, system: claudeSystem(),
+          prompt: (prev ? 'Bisheriges Gespräch:\n' + prev + '\n\nNeue Nachricht des Schülers:\n' : '') + text });
+        const txt = (r.text || '').trim();
+        out.textContent = txt || '(keine Antwort)';
+        if (txt) addInsertButton(out, txt);
+        claudeHistory.push({ role: 'user', content: text }, { role: 'assistant', content: txt });
+      } catch (e) {
+        out.textContent = e.message; out.className = 'cmsg info';
+      }
+      claudeBusy = false;
+      $('claudeSend').disabled = false;
+      return;
+    }
     try {
       const { default: Anthropic, AuthenticationError, RateLimitError, APIConnectionError, APIError } = await import(new URL('lib/anthropic/sdk.mjs', location.href).href);
       const content = [];
@@ -2757,12 +2807,7 @@
           max_tokens: 64000,
           betas: ['server-side-fallback-2026-07-01'],
           fallbacks: 'default',
-          system: 'Du hilfst einem Schüler bei Fragen zu seinen Notizen (handschriftliche Mitschriften, Arbeitsblätter, '
-            + `Schulbuchseiten). Die Notiz heißt „${n ? n.title : ''}“. Wenn ein Bild einer Seite oder ein Ausschnitt dabei ist, `
-            + 'beziehe dich darauf. Ist auf einem Ausschnitt eine klare Aufgabe zu sehen und gibt es keine andere Anweisung, '
-            + 'dann löse genau diese Aufgabe vollständig mit kurzem, nachvollziehbarem Lösungsweg. '
-            + 'Antworte auf Deutsch, klar und eher knapp; ohne Markdown-Tabellen. Schreibe Formeln mit Unicode-Zeichen '
-            + '(x², √, π, ·, ≤, →, Brüche als a/b), nicht in LaTeX.',
+          system: claudeSystem(),
           messages: claudeHistory,
         });
         let txt = '';
@@ -2899,8 +2944,8 @@
 
   async function claudeFill(area, q) {
     if (claudeBusy) return;
-    const key = await Store.get('claudeKey');
-    if (!key) { claudeBubble('info', 'Bitte zuerst in den Einstellungen unter „Claude fragen“ deinen Claude-API-Schlüssel eintragen.'); return; }
+    const key = await Store.get('claudeKey'), bridge = await bridgeConf();
+    if (!key && !bridge) { claudeBubble('info', 'Bitte zuerst in den Einstellungen unter „Claude fragen“ deinen Heimserver oder einen API-Schlüssel eintragen.'); return; }
     if (!(await useGlyphs())) { claudeBubble('info', 'Zum Eintragen in deiner Handschrift bitte in den Einstellungen deine Buchstaben-Datei laden.'); return; }
     claudeBusy = true;
     $('claudeSend').disabled = true;
@@ -2908,14 +2953,25 @@
     const im = document.createElement('img'); im.src = area.thumb; im.className = 'cthumb'; mine.prepend(im);
     const out = claudeBubble('assistant', 'Claude löst die Aufgabe …');
     try {
-      const { default: Anthropic, AuthenticationError, RateLimitError, APIConnectionError, APIError } = await import(new URL('lib/anthropic/sdk.mjs', location.href).href);
-      const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
       const task = (q ? `Aufgabe des Schülers: ${q}\n\n` : 'Löse die Aufgabe(n) auf diesem Ausschnitt.\n\n')
         + `Das Bild ist ${area.pw} × ${area.ph} Pixel groß. Trage jede Antwort mit dem Werkzeug genau dort ein, wo sie hingehört: `
         + 'bei Lückentext in die jeweilige Lücke (jede Lücke ein eigener Eintrag), bei Rechnungen hinter das „=“, '
         + 'bei Fragen in die Antwortzeilen bzw. in den freien Platz unter der Aufgabe. Gibt es im Bild keinen Platz, '
         + `setze y knapp unter das Bild (größer als ${area.ph}). Schreibe Formeln mit Unicode (x², √, π, ·), nicht LaTeX. `
         + 'Antworte knapp wie ein Schüler im Heft, ohne Lösungsweg-Romane.';
+      const sys = 'Du hilfst einem Schüler, Aufgaben in seinen Notizen zu lösen (Arbeitsblätter, Schulbuchseiten, eigene Mitschriften). '
+        + 'Die Lösungen werden automatisch in seiner Handschrift an die angegebenen Stellen geschrieben; die Positionen müssen deshalb genau sein.';
+      let input;
+      if (bridge) {
+        out.textContent = 'Claude löst die Aufgabe (über deinen Heimserver) …';
+        try {
+          input = await bridgeAsk(bridge, { mode: 'fill', image: area.jpeg, system: sys,
+            prompt: task.replace('mit dem Werkzeug', '') + '\nGib als Ergebnis erklaerung (1–3 Sätze) und eintraege (text, x, y in Pixeln des Bildes, '
+              + 'y = Grundlinie, optional breite und schrifthoehe = Höhe eines kleinen x in Pixeln) zurück.' });
+        } catch (e) { out.textContent = e.message; out.className = 'cmsg info'; return; }
+      } else {
+      const { default: Anthropic, AuthenticationError, RateLimitError, APIConnectionError, APIError } = await import(new URL('lib/anthropic/sdk.mjs', location.href).href);
+      const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
       let msg;
       try {
         const stream = client.beta.messages.stream({
@@ -2923,8 +2979,7 @@
           max_tokens: 16000,
           betas: ['server-side-fallback-2026-07-01'],
           fallbacks: 'default',
-          system: 'Du hilfst einem Schüler, Aufgaben in seinen Notizen zu lösen (Arbeitsblätter, Schulbuchseiten, eigene Mitschriften). '
-            + 'Die Lösungen werden automatisch in seiner Handschrift an die angegebenen Stellen geschrieben; die Positionen müssen deshalb genau sein.',
+          system: sys,
           tools: [FILL_TOOL],
           tool_choice: { type: 'tool', name: FILL_TOOL.name },
           messages: [{ role: 'user', content: [
@@ -2944,10 +2999,12 @@
       }
       const use = msg.content.find((b) => b.type === 'tool_use');
       if (msg.stop_reason === 'refusal' || !use) { out.textContent = '(Claude hat keine Antwort zum Eintragen geliefert.)'; out.className = 'cmsg info'; return; }
-      const items = Array.isArray(use.input.eintraege) ? use.input.eintraege : [];
+      input = use.input;
+      }
+      const items = Array.isArray(input.eintraege) ? input.eintraege : [];
       const added = placeAnswers(area, items);
       const list = items.map((it) => '• ' + it.text).join('\n');
-      out.textContent = (use.input.erklaerung || '') + (list ? '\n\n' + list : '');
+      out.textContent = (input.erklaerung || '') + (list ? '\n\n' + list : '');
       if (added.length) showStatus('In deiner Handschrift eingetragen (Rückgängig entfernt es)', 2500);
     } catch (e) {
       console.error(e);
@@ -4413,6 +4470,27 @@
     $('aiCancel').onclick = () => { $('aiBox').hidden = true; };
     $('aiInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); aiSend(); } });
     $('claudeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askClaude(); } });
+    const saveBridge = async () => {
+      const url = $('setBridgeUrl').value.trim(), k = $('setBridgeKey').value.trim();
+      const old = (await Store.get('bridge')) || {};
+      const b = { url: url || '', key: k || old.key || '' };
+      if (!b.url) { await Store.del('bridge'); $('setBridgeKey').placeholder = 'Schlüssel vom Server'; return; }
+      await Store.set('bridge', b);
+      $('setBridgeKey').value = '';
+      $('setBridgeKey').placeholder = b.key ? 'gespeichert (zum Ändern neu eingeben)' : 'Schlüssel vom Server';
+    };
+    $('setBridgeUrl').onchange = saveBridge;
+    $('setBridgeKey').onchange = saveBridge;
+    $('bridgeTest').onclick = async () => {
+      await saveBridge();
+      const b = await bridgeConf();
+      if (!b) { $('bridgeInfo').textContent = 'Bitte Adresse und Schlüssel eintragen.'; return; }
+      $('bridgeInfo').textContent = 'Prüfe …';
+      try {
+        const r = await fetch(b.url.replace(/\/+$/, '') + '/ping', { headers: { Authorization: 'Bearer ' + b.key } });
+        $('bridgeInfo').textContent = r.ok ? 'Verbunden ✓ – Claude läuft jetzt über dein Abo.' : r.status === 401 ? 'Schlüssel falsch.' : 'Fehler ' + r.status;
+      } catch (e) { $('bridgeInfo').textContent = 'Nicht erreichbar (Server aus oder Tailscale nicht verbunden?).'; }
+    };
     $('setClaudeKey').onchange = async () => {
       const k = $('setClaudeKey').value.trim();
       if (k) await Store.set('claudeKey', k); else await Store.del('claudeKey');
@@ -4531,6 +4609,7 @@
       $('setName').value = state.settings.userName || '';
       renderBackupInfo();
       Store.get('claudeKey').then((k) => { $('setClaudeKey').placeholder = k ? 'gespeichert (zum Ändern neu eingeben)' : 'sk-ant-…'; });
+      Store.get('bridge').then((b) => { $('setBridgeUrl').value = (b && b.url) || ''; $('setBridgeKey').placeholder = b && b.key ? 'gespeichert (zum Ändern neu eingeben)' : 'Schlüssel vom Server'; });
       fillStyleSelect();
       updateModelInfo();
       $('settingsModal').hidden = false;
