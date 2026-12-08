@@ -2,6 +2,10 @@
 
 Aufruf: python tools/notewise_import.py <export.zip> <ausgabe.zip> [Name-Filter ...]
 
+Gesamtexport: mit HW_PART_MB=150 wird die Ausgabe in mehrere Dateien (<ausgabe>-1.zip, -2.zip …) geteilt;
+alle Teile gehören zu einem „Stand“ (set). Die App ersetzt dabei frühere, nicht weiterbearbeitete
+Notewise-Notizen durch den neuen Stand; in der App bearbeitete oder neu geschriebene Notizen bleiben.
+
 Notewise legt in jeder PDF-Seite zuerst die Bilder ab (Papiervorlage, eingefügte Arbeitsblätter, Fotos) und
 danach jeden Stiftstrich als eigenen Block „q … RG … w … gs … cm x y m (x y l)* B Q“. Daraus wird:
 - je Seite die Striche als bearbeitbare Linien (App-Einheiten, Seite 1000 × 1414, A4),
@@ -132,28 +136,74 @@ def thumb(doc_orig, pno):
     return 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode()
 
 
+class Parts:
+    """Ausgabe in Teile von höchstens HW_PART_MB (0 = eine Datei)."""
+    def __init__(self, dst, limit_mb, set_id, folders):
+        self.dst, self.limit, self.set, self.folders = dst, limit_mb * 1e6, set_id, folders
+        self.files, self.n, self.out = [], 0, None
+
+    def name(self, i):
+        root, ext = os.path.splitext(self.dst)
+        return f'{root}-{i}{ext}' if self.limit else self.dst
+
+    def start(self):
+        self.n += 1
+        self.out, self.notes, self.size = zipfile.ZipFile(self.name(self.n), 'w'), [], 0
+
+    def write(self, name, data, comp):
+        self.out.writestr(name, data, compress_type=comp)
+        self.size += len(data)
+
+    def add_note(self, note):
+        self.notes.append(note)
+        if self.limit and self.size >= self.limit:
+            self.finish()
+
+    def finish(self):
+        if not self.out:
+            return
+        if self.notes:
+            self.files.append((self.out, self.notes))
+        else:
+            self.out.close()
+            os.remove(self.name(self.n))
+            self.n -= 1
+        self.out = None
+
+    def close(self):
+        self.finish()
+        for i, (out, notes) in enumerate(self.files, 1):
+            manifest = {'format': 'handschrift-import', 'version': 2, 'set': self.set, 'part': i, 'parts': len(self.files),
+                        'folders': list(self.folders.values()), 'notes': notes}
+            out.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False), compress_type=zipfile.ZIP_DEFLATED)
+            out.close()
+        return [self.name(i) for i in range(1, len(self.files) + 1)] if self.limit else [self.dst]
+
+
 def main():
     src, dst = sys.argv[1], sys.argv[2]
     filters = sys.argv[3:]
     z = zipfile.ZipFile(src)
-    folders, notes = {}, []
-    out = zipfile.ZipFile(dst, 'w')
-    stats = {'seiten': 0, 'striche': 0, 'hintergruende': 0}
+    folders = {}
+    parts = Parts(dst, float(os.environ.get('HW_PART_MB', 0)), uuid.uuid4().hex[:12], folders)
+    stats = {'notizen': 0, 'seiten': 0, 'striche': 0, 'hintergruende': 0}
     for info in z.infolist():
         name = zipname(info)
         if not name.lower().endswith('.pdf') or (filters and not any(f in name for f in filters)):
             continue
-        parts = name.split('/')
+        segs = name.split('/')
         parent = None
-        for i, fname in enumerate(parts[:-1]):   # Ordnerpfad anlegen
-            key = '/'.join(parts[:i + 1])
+        for i, fname in enumerate(segs[:-1]):   # Ordnerpfad anlegen
+            key = '/'.join(segs[:i + 1])
             if key not in folders:
                 folders[key] = {'id': uuid.uuid4().hex[:12], 'name': fname, 'parent': parent}
             parent = folders[key]['id']
-        title = os.path.splitext(parts[-1])[0]
+        title = os.path.splitext(segs[-1])[0]
         data = z.read(info)
         doc = pymupdf.open(stream=data, filetype='pdf')
         orig = pymupdf.open(stream=data, filetype='pdf')
+        if not parts.out:
+            parts.start()
         nid = uuid.uuid4().hex[:12]
         strokes, bgs = [], []
         for pno in range(len(doc)):
@@ -163,18 +213,20 @@ def main():
             bg, removed = background(doc, pno, place)
             if bg:
                 img, rect = bg
-                out.writestr(f'bg/{nid}/{pno}.webp', img, compress_type=zipfile.ZIP_STORED)
+                parts.write(f'bg/{nid}/{pno}.webp', img, zipfile.ZIP_STORED)
                 bgs.append({'page': pno, 'rect': rect})
                 stats['hintergruende'] += 1
             stats['seiten'] += 1
         stats['striche'] += len(strokes)
-        out.writestr(f'notes/{nid}.json', json.dumps({'strokes': strokes}, separators=(',', ':')), compress_type=zipfile.ZIP_DEFLATED)
-        notes.append({'id': nid, 'title': title, 'folder': parent, 'pages': len(doc), 'backgrounds': bgs, 'thumb': thumb(orig, 0)})
+        parts.write(f'notes/{nid}.json', json.dumps({'strokes': strokes}, separators=(',', ':')).encode(), zipfile.ZIP_DEFLATED)
+        note = {'id': nid, 'title': title, 'folder': parent, 'pages': len(doc), 'backgrounds': bgs, 'thumb': thumb(orig, 0)}
+        parts.add_note(note)
+        stats['notizen'] += 1
         print(f'{name}: {len(doc)} Seiten, {len(strokes)} Striche, {len(bgs)} Hintergründe', flush=True)
-    manifest = {'format': 'handschrift-import', 'version': 1, 'folders': list(folders.values()), 'notes': notes}
-    out.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False), compress_type=zipfile.ZIP_DEFLATED)
-    out.close()
-    print('fertig', stats, round(os.path.getsize(dst) / 1e6, 1), 'MB')
+    files = parts.close()
+    print('fertig', stats, len(folders), 'Ordner')
+    for f in files:
+        print(' ', f, round(os.path.getsize(f) / 1e6, 1), 'MB')
 
 
 if __name__ == '__main__':

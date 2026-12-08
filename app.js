@@ -47,7 +47,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-08f';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-08g';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2162,11 +2162,33 @@
       }
       fmap.set(f.id, ex.id);
     }
+    // Gesamtstand aus Notewise (manifest.set): frühere Notewise-Notizen, die in der App nicht weiterbearbeitet
+    // wurden, kommen in den Papierkorb und werden durch den neuen Stand ersetzt. In der App bearbeitete oder
+    // neu geschriebene Notizen bleiben unangetastet.
+    const set = manifest.set || null;
+    const edited = (n) => (n.updated || 0) - (n.importedAt || n.created || 0) > 5000;
+    let kept = [], replaced = 0;
+    if (set) {
+      const old = state.notes.filter((n) => n.imported && !n.trashed && n.importSet !== set);
+      const replace = old.filter((n) => !edited(n));
+      kept = old.filter(edited);
+      if (replace.length) {
+        const ok = confirm(`Neuer Gesamtstand aus Notewise.\n\n${replace.length} bisher übernommene Notizen werden durch den neuen Stand ersetzt `
+          + `(sie kommen in den Papierkorb).${kept.length ? `\nWeitere ${kept.length} hast du in der App weiterbearbeitet – die bleiben zusätzlich erhalten.` : ''}`
+          + '\nIn der App neu geschriebene Notizen bleiben unverändert.\n\nFortfahren?');
+        if (!ok) throw new Error('abgebrochen');
+        const now = Date.now();
+        for (const n of replace) { n.trashed = now; n.trashedBy = set; if (state.noteId === n.id) state.noteId = null; }
+        replaced = replace.length;
+        await saveLibrary();
+      }
+    }
     let done = 0, skipped = 0;
     for (const m of manifest.notes) {
       const folder = m.folder ? fmap.get(m.folder) : null;
-      // schon einmal importiert (gleicher Name im gleichen Ordner, aus einem Import) → überspringen
-      if (state.notes.some((n) => n.title === m.title && n.folder === folder && n.imported)) { skipped++; continue; }
+      // schon einmal importiert (gleicher Name im gleichen Ordner, aus demselben Import) → überspringen
+      if (state.notes.some((n) => n.title === m.title && n.folder === folder && n.imported && !n.trashed
+        && (set ? n.importSet === set : true))) { skipped++; continue; }
       const head = `Importiere „${m.title}“ (${done + skipped + 1}/${manifest.notes.length})`;
       showStatus(`${head}: Schrift …`);
       const id = uid();
@@ -2186,13 +2208,38 @@
         }
       }
       const now = Date.now();
-      state.notes.push({ id, title: m.title, folder, created: now, updated: now, opened: 0, pages: m.pages,
-        thumb: m.thumb, backgrounds: m.backgrounds, imported: true });
+      const note = { id, title: m.title, folder, created: m.created || now, updated: m.modified || now, importedAt: now, opened: 0,
+        pages: m.pages, thumb: m.thumb, backgrounds: m.backgrounds, imported: true };
+      if (set) note.importSet = set;
+      state.notes.push(note);
       await saveLibrary();
       done++;
       if (!$('library').hidden) renderLibrary();
     }
-    showStatus(`Import fertig: ${done} Notiz${done === 1 ? '' : 'en'}${skipped ? `, ${skipped} schon vorhanden` : ''}`, 5000);
+    if (set) {
+      // Ordner, die nur ersetzte Notizen enthielten und jetzt leer sind, entfernen (auch leere Oberordner)
+      const cand = new Set(state.notes.filter((n) => n.trashedBy === set && n.folder).map((n) => n.folder));
+      const live = (fid) => state.notes.some((n) => !n.trashed && n.folder === fid) || state.folders.some((f) => f.parent === fid);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const fid of [...cand]) {
+          const f = folderById(fid);
+          cand.delete(fid);
+          if (!f || live(fid)) continue;
+          state.folders = state.folders.filter((x) => x.id !== fid);
+          if (f.parent) cand.add(f.parent);
+          changed = true;
+        }
+      }
+      await saveLibrary();
+    }
+    const part = manifest.parts > 1 ? ` (Teil ${manifest.part}/${manifest.parts})` : '';
+    showStatus(`Import fertig${part}: ${done} Notiz${done === 1 ? '' : 'en'}${skipped ? `, ${skipped} schon vorhanden` : ''}`, 5000);
+    if (kept.length && replaced) {
+      alert('Diese Notizen hast du in der App weiterbearbeitet, sie bleiben zusätzlich zum neuen Stand erhalten:\n\n'
+        + kept.map((n) => `• ${folderPath(n.folder).map((f) => f.name).concat(n.title).join(' / ')}`).join('\n'));
+    }
   }
 
   // Hintergrundbilder der Seiten (Papier, Arbeitsblätter, Fotos aus Notewise): nur sichtbare Seiten laden
