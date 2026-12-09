@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09b';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09c';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2166,6 +2166,9 @@
   // ---------------- Import aus Notewise (Datei von tools/notewise_import.py) ----------------
   // ZIP lesen, ohne die ganze Datei in den Speicher zu laden: Inhaltsverzeichnis am Ende, Einträge einzeln.
   async function openZip(file) {
+    // Dateien aus Google Drive & Co. sind bei vielen kleinen Lesezugriffen sehr langsam (jeder Zugriff geht über
+    // den Anbieter): bis 400 MB die Datei einmal am Stück in den Speicher lesen, danach nur noch daraus lesen
+    if (file.size <= 400e6) file = new Blob([await file.arrayBuffer()]);
     const tailLen = Math.min(file.size, 1 << 20);
     const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
     let eocd = -1;
