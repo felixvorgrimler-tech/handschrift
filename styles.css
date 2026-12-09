@@ -569,7 +569,7 @@ body.zoomwin #stage { bottom: max(36vh, 180px); }
 .sp-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sp-info { font-size: 11px; color: #333; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
 .sp-card s { opacity: .6; }
-.sp-card em.chg, .sp-card .chg { font-style: normal; color: #b45a00; font-weight: 700; }
+.sp-card em.chg, .sp-card .chg { font-style: normal; color: inherit; font-weight: 800; text-decoration: underline; text-underline-offset: 2px; }
 .sp-card.subst { box-shadow: inset 0 0 0 2px #e38a1c; }
 .sp-card.cancel { background: repeating-linear-gradient(135deg, #f7f7f7 0 6px, #ececec 6px 12px); color: #8a8a8a; box-shadow: inset 0 0 0 2px #d9534f; }
 .sp-card.cancel .sp-subj, .sp-card.cancel .sp-meta { text-decoration: line-through; }
