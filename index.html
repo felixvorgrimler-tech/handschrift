@@ -486,6 +486,19 @@
         <div class="row"><button id="untisConnect" class="btn primary">Mit WebUntis verbinden</button></div>
       </div>
       <div class="row"><button id="untisDisconnect" class="btn" hidden>WebUntis trennen</button></div>
+      <p><b>Erinnerung per Gmail</b></p>
+      <p class="hint small">Am Tag vor der Abgabe um 16 Uhr kommt eine Mail – egal welches Gerät. Dafür braucht Gmail ein
+        <b>App-Passwort</b> (nicht dein normales Passwort): myaccount.google.com → Sicherheit → Bestätigung in zwei Schritten muss an sein →
+        „App-Passwörter“ → Name z. B. „Handschrift“ → die 16 Buchstaben hier eintragen.</p>
+      <p id="mailInfo" class="hint small"></p>
+      <input id="mailAddr" type="email" autocomplete="off" placeholder="deine Adresse @gmail.com">
+      <input id="mailPass" type="password" autocomplete="off" placeholder="App-Passwort (16 Buchstaben)">
+      <div class="row">
+        <button id="mailSave" class="btn primary">Mail-Erinnerung einrichten</button>
+        <button id="mailTest" class="btn">Test-Mail</button>
+        <button id="mailOff" class="btn" hidden>Mail ausschalten</button>
+      </div>
+      <details><summary class="hint small">Zusätzlich Push-Nachrichten auf Tablet/Handy</summary>
       <p id="pushInfo" class="hint small"></p>
       <div class="row">
         <button id="pushEnable" class="btn">Erinnerungen auf diesem Gerät</button>
@@ -496,6 +509,7 @@
         <button id="pairJoin" class="btn">Mit Tablet koppeln</button>
       </div>
       <p id="pairInfo" class="hint small"></p>
+      </details>
     </div>
     <div class="model-box">
       <b>Sicherung in Google Drive</b>

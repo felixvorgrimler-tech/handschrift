@@ -5,6 +5,7 @@
 // Jeder Aufruf meldet sich mit einem Einmal-Code (TOTP) an, es wird kein Passwort gespeichert.
 // Gespeichert in ~/.config/handschrift-bruecke/: untis.json (Zugang), hausaufgaben.json, push.json, vapid.json
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import tls from 'node:tls';
 import { join } from 'node:path';
 import { createHmac, createECDH, createPrivateKey, createPublicKey, sign as cSign, hkdfSync, createCipheriv, randomBytes, generateKeyPairSync } from 'node:crypto';
 
@@ -171,6 +172,51 @@ async function pushAll(msg) {
   return { gesendet: ok, geraete: keep.length };
 }
 
+// ---------------- E-Mail über Gmail (SMTP, App-Passwort) ----------------
+// mail.json: { adresse, passwort } – das App-Passwort trägt der Nutzer selbst in der App ein.
+function smtpSend(cfg, to, subject, text) {
+  return new Promise((resolve, reject) => {
+    const sock = tls.connect(465, 'smtp.gmail.com', { servername: 'smtp.gmail.com' });
+    sock.setEncoding('utf8');
+    sock.setTimeout(30000, () => { sock.destroy(); reject(new Error('Gmail antwortet nicht')); });
+    const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+    const msg = [
+      `From: Handschrift-App <${cfg.adresse}>`, `To: <${to}>`, `Subject: =?UTF-8?B?${b64(subject)}?=`,
+      `Date: ${new Date().toUTCString()}`, `Message-ID: <${randomBytes(12).toString('hex')}@handschrift>`,
+      'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '',
+      b64(text).replace(/.{76}/g, '$&\r\n'),
+    ].join('\r\n');
+    const steps = [
+      [null, 220], ['EHLO heimserver', 250],
+      ['AUTH PLAIN ' + b64('\0' + cfg.adresse + '\0' + cfg.passwort), 235],
+      [`MAIL FROM:<${cfg.adresse}>`, 250], [`RCPT TO:<${to}>`, 250], ['DATA', 354],
+      [msg + '\r\n.', 250], ['QUIT', 221],
+    ];
+    let i = 0, buf = '';
+    const next = () => { i++; if (i >= steps.length) { sock.end(); return resolve(true); } sock.write(steps[i][0] + '\r\n'); };
+    sock.on('data', (d) => {
+      buf += d;
+      const lines = buf.split('\r\n'); buf = lines.pop();
+      for (const l of lines) {
+        if (/^\d{3}-/.test(l)) continue;           // mehrzeilige Antwort
+        const code = +l.slice(0, 3);
+        if (code !== steps[i][1]) {
+          sock.destroy();
+          return reject(new Error(code === 535 ? 'Gmail lehnt die Anmeldung ab (App-Passwort prüfen)' : 'Gmail: ' + l.slice(0, 160)));
+        }
+        next();
+      }
+    });
+    sock.on('error', (e) => reject(new Error('Gmail: ' + e.message)));
+  });
+}
+async function mailAll(subject, text) {
+  const cfg = await load('mail.json', null);
+  if (!cfg || !cfg.adresse || !cfg.passwort) return { gesendet: 0 };
+  try { await smtpSend(cfg, cfg.an || cfg.adresse, subject, text); return { gesendet: 1 }; }
+  catch (e) { console.warn('Mail', e.message); return { gesendet: 0, fehler: e.message }; }
+}
+
 // ---------------- Erinnerungen: am Vortag ab 16 Uhr ----------------
 const REMIND_HOUR = 16;
 async function tick() {
@@ -182,8 +228,10 @@ async function tick() {
     && (h.faellig === tomorrow ? now.getHours() >= REMIND_HOUR : h.faellig === today));
   for (const h of due) {
     const wann = h.faellig === today ? 'heute' : 'morgen';
-    const r = await pushAll({ title: `Hausaufgabe ${h.fach || ''} bis ${wann}`.replace('  ', ' '), body: h.text || '(ohne Text)', tag: 'ha-' + h.id, url: './#hausaufgaben' });
-    if (r.gesendet) { h.erinnert = true; changed = true; }
+    const title = `Hausaufgabe ${h.fach || ''} bis ${wann}`.replace('  ', ' ');
+    const m = await mailAll(title, `${h.text || '(ohne Text)'}\n\nFällig: ${h.faellig}${h.zeit ? ', ' + h.zeit + ' Uhr' : ''}\n\nAbhaken in der App: https://felixvorgrimler-tech.github.io/handschrift/#hausaufgaben`);
+    const r = await pushAll({ title, body: h.text || '(ohne Text)', tag: 'ha-' + h.id, url: './#hausaufgaben' });
+    if (r.gesendet || m.gesendet) { h.erinnert = true; changed = true; }
   }
   if (changed) await save('hausaufgaben.json', list);
 }
@@ -237,6 +285,25 @@ export async function route(req, url, readBody) {
     const keep = list.filter((x) => !((x.erledigt || x.geloescht) && Date.now() - (x.geaendert || 0) > 60 * 86400e3));
     await save('hausaufgaben.json', keep);
     return { ok: true, hausaufgabe: h };
+  }
+  if (p === '/schule/mail' && req.method === 'GET') {
+    const c = await load('mail.json', null);
+    return { eingerichtet: !!(c && c.passwort), adresse: c ? c.adresse : '' };
+  }
+  if (p === '/schule/mail' && req.method === 'POST') {
+    const b = await readBody();
+    if (b.loeschen) { await save('mail.json', null); return { ok: true }; }
+    const adresse = String(b.adresse || '').trim(), passwort = String(b.passwort || '').replace(/\s+/g, '');
+    if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(adresse) || passwort.length < 16) return { code: 400, error: 'Gmail-Adresse oder App-Passwort (16 Zeichen) fehlt' };
+    const cfg = { adresse, passwort };
+    try { await smtpSend(cfg, adresse, 'Handschrift: Erinnerungen per Mail eingerichtet', 'Ab jetzt kommen die Hausaufgaben-Erinnerungen an diese Adresse (am Tag vorher um 16 Uhr).'); }
+    catch (e) { return { code: 400, error: e.message }; }
+    await save('mail.json', cfg);
+    return { ok: true, adresse };
+  }
+  if (p === '/schule/mail-test' && req.method === 'POST') {
+    const r = await mailAll('Handschrift: Test', 'Test: Erinnerungen per Mail kommen an.');
+    return r.gesendet ? { ok: true } : { code: 400, error: r.fehler || 'Keine Gmail-Adresse eingerichtet' };
   }
   if (p === '/push/schluessel' && req.method === 'GET') return { key: (await vapidKeys()).pub };
   if (p === '/push/abo' && req.method === 'POST') {

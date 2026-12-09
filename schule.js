@@ -251,7 +251,7 @@
     const done = homework.filter((h) => h.erledigt).sort((a, b) => (b.geaendert || 0) - (a.geaendert || 0)).slice(0, 20);
     const today = ymd(new Date()), tomorrow = ymd(addDays(new Date(), 1));
     const when = (h) => !h.faellig ? (h.offen ? 'wird übertragen …' : 'Datum folgt') : h.faellig < today ? `überfällig (${fmtDay(h.faellig)})` : h.faellig === today ? 'heute' : h.faellig === tomorrow ? 'morgen' : 'bis ' + fmtDay(h.faellig);
-    let html = '<div class="row"><button class="btn primary" data-a="neu">+ Neue Hausaufgabe</button><div class="spacer"></div><span class="hint small">Erinnerung am Tag vorher um 16 Uhr</span></div>';
+    let html = '<div class="row"><button class="btn primary" data-a="neu">+ Neue Hausaufgabe</button><div class="spacer"></div><span class="hint small">Erinnerung per Mail am Tag vorher um 16 Uhr</span></div>';
     if (!open.length) html += '<p class="hint">Keine offenen Hausaufgaben. 🎉</p>';
     for (const h of open) {
       html += `<div class="ha-item${h.faellig && h.faellig <= tomorrow ? ' soon' : ''}" data-id="${esc(h.id)}">
@@ -382,6 +382,12 @@
       $('untisDisconnect').hidden = !s.untis;
     } catch (e) { info.textContent = e.message; }
     try {
+      const m = await api('/schule/mail');
+      $('mailInfo').textContent = m.eingerichtet ? `Erinnerungen gehen per Mail an ${m.adresse}.` : 'Noch keine Mail-Erinnerung eingerichtet.';
+      $('mailOff').hidden = !m.eingerichtet;
+      if (m.adresse && !$('mailAddr').value) $('mailAddr').value = m.adresse;
+    } catch (e) { $('mailInfo').textContent = ''; }
+    try {
       const g = await api('/push/geraete');
       const mine = await H.store.get('pushGeraet');
       const sub = 'serviceWorker' in navigator && (await (await navigator.serviceWorker.ready).pushManager.getSubscription());
@@ -399,6 +405,22 @@
       renderSettings();
     };
     $('untisDisconnect').onclick = async () => { if (!confirm('WebUntis-Verbindung auf dem Heimserver löschen?')) return; await post('/schule/untis', { loeschen: true }).catch((e) => alert(e.message)); renderSettings(); };
+    $('mailSave').onclick = async () => {
+      const adresse = $('mailAddr').value.trim(), passwort = $('mailPass').value.trim();
+      if (!adresse || !passwort) { alert('Bitte Gmail-Adresse und App-Passwort eintragen.'); return; }
+      $('mailInfo').textContent = 'Prüfe bei Gmail und schicke eine Bestätigungs-Mail …';
+      try { await post('/schule/mail', { adresse, passwort }); $('mailPass').value = ''; H.status('Mail-Erinnerung eingerichtet – schau in dein Postfach', 3500); }
+      catch (e) { alert(e.message); }
+      renderSettings();
+    };
+    $('mailTest').onclick = async () => {
+      try { await post('/schule/mail-test', {}); H.status('Test-Mail verschickt', 2500); } catch (e) { alert(e.message); }
+    };
+    $('mailOff').onclick = async () => {
+      if (!confirm('Mail-Erinnerungen ausschalten? (Adresse und App-Passwort werden vom Heimserver gelöscht)')) return;
+      await post('/schule/mail', { loeschen: true }).catch((e) => alert(e.message));
+      renderSettings();
+    };
     $('pushEnable').onclick = async () => {
       const def = /Mobile/.test(navigator.userAgent) && Math.min(screen.width, screen.height) < 600 ? 'Handy' : 'Tablet';
       const name = prompt('Name für dieses Gerät:', def);
