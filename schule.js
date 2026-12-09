@@ -148,7 +148,7 @@
   function timeRows(d) {
     // Zeitraster aus WebUntis (sonst aus den Stunden der Woche)
     const tg = d && d.zeitraster && d.zeitraster.days && d.zeitraster.days[0] && d.zeitraster.days[0].units;
-    if (tg && tg.length) return tg.map((u) => ({ label: u.label || '', from: hhmm(u.startTime), to: hhmm(u.endTime) }));
+    if (tg && tg.length) return tg.map((u, i) => ({ label: u.label || String(i + 1), from: hhmm(u.startTime), to: hhmm(u.endTime) }));
     const set = new Map();
     for (const p of (d && d.perioden) || []) { const f = hhmm(String(p.startDateTime).slice(11)); set.set(f, hhmm(String(p.endDateTime).slice(11))); }
     return [...set.entries()].sort().map(([from, to], i) => ({ label: String(i + 1), from, to }));
@@ -329,20 +329,24 @@
     const body = $('schoolBody');
     if (!absences) { body.innerHTML = absErr ? `<p class="hint">${esc(absErr)}</p>` : '<p class="hint">lädt …</p>'; return; }
     const reasons = (planData && planData.absenzgruende) || [];
-    const list = (absences.abwesenheiten || []).slice().sort((a, b) => dateOf(b.startDate || b.date).localeCompare(dateOf(a.startDate || a.date)));
-    const isExcused = (a) => a.excused === true || (a.excuse && (a.excuse.excused || a.excuse.excuseStatus === 'EXCUSED')) || /entschuldigt/i.test(String(a.excuseStatus || '')) && !/nicht/i.test(String(a.excuseStatus || ''));
+    const startOf = (a) => a.startDateTime || (dateOf(a.startDate || a.date) + 'T' + hhmm(a.startTime));
+    const endOf = (a) => a.endDateTime || (dateOf(a.endDate || a.startDate || a.date) + 'T' + hhmm(a.endTime));
+    const list = (absences.abwesenheiten || []).slice().sort((a, b) => String(startOf(b)).localeCompare(String(startOf(a))));
+    const STATUS = { 1: 'entschuldigt', 2: 'nicht entschuldigt', 3: 'nicht akzeptiert' };
+    const stName = (a) => { const id = a.excuse && a.excuse.excuseStatusId; const st = lookup((planData && planData.entschuldigung) || [], id); return st ? st.longName || st.name : STATUS[id] || (a.excused ? 'entschuldigt' : 'noch nicht entschuldigt'); };
+    const isExcused = (a) => a.excused === true;
     const offen = list.filter((a) => !isExcused(a)).length;
-    let html = `<p>${list.length} Abwesenheit${list.length === 1 ? '' : 'en'} seit ${fmtDay(schoolYearStart())} · <b>${list.length - offen}</b> entschuldigt · <b class="${offen ? 'red' : ''}">${offen}</b> offen</p>`;
+    let html = `<p>${list.length} Abwesenheit${list.length === 1 ? '' : 'en'} seit ${fmtDay(schoolYearStart())} · <b>${list.length - offen}</b> entschuldigt · <b class="${offen ? 'red' : ''}">${offen}</b> nicht entschuldigt</p>`;
     if (absErr) html += `<p class="hint small">${esc(absErr)}</p>`;
     html += '<div class="abs-list">';
     for (const a of list) {
-      const d0 = dateOf(a.startDate || a.date), d1 = dateOf(a.endDate || a.startDate || a.date);
-      const t0 = hhmm(a.startTime), t1 = hhmm(a.endTime);
-      const reason = a.reason || (lookup(reasons, a.reasonId || a.absenceReasonId) || {}).name || a.absenceReason || '';
+      const s0 = String(startOf(a)), s1 = String(endOf(a));
+      const d0 = s0.slice(0, 10), d1 = s1.slice(0, 10), t0 = hhmm(s0.slice(11)), t1 = hhmm(s1.slice(11));
+      const reason = a.absenceReason || (lookup(reasons, a.absenceReasonId || a.reasonId) || {}).name || a.reason || '';
       const ex = isExcused(a);
       html += `<div class="abs-item ${ex ? 'ok' : 'open'}"><div><b>${fmtDay(d0)}${d1 !== d0 ? ' – ' + fmtDay(d1) : ''}</b> ${t0 ? `${t0}–${t1}` : ''}</div>
         <div class="hint small">${esc(reason)}${a.text ? ' · ' + esc(a.text) : ''}${a.excuse && a.excuse.text ? ' · ' + esc(a.excuse.text) : ''}</div>
-        <span class="abs-state">${ex ? 'entschuldigt' : 'nicht entschuldigt'}</span></div>`;
+        <span class="abs-state">${esc(stName(a))}</span></div>`;
     }
     html += '</div>';
     if (!list.length) html += '<p class="hint">Keine Abwesenheiten in diesem Schuljahr.</p>';
