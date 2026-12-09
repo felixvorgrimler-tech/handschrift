@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09e';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09f';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -4770,7 +4770,7 @@
     $('setLine').onchange = () => { state.settings.lineSpacing = +$('setLine').value; saveSettings(); };
     $('setFinger').onchange = () => { state.settings.finger = $('setFinger').checked; saveSettings(); };
     // Sicherung in Google Drive
-    Backup.init({ status: showStatus, flush: async () => { if (state.noteId && saveTimer) await saveNow(); } }).then(renderBackupInfo);
+    Backup.init({ status: showStatus, flush: async () => { if (state.noteId && saveTimer) await saveNow(); }, idle: () => !state.noteId, done: () => { renderBackupInfo(); if (typeof renderLibrary === 'function') renderLibrary(); } }).then(renderBackupInfo);
     $('bkNow').onclick = async () => {
       try { await Backup.run(true); } catch (e) { console.error(e); showStatus('Sicherung fehlgeschlagen: ' + e.message, 6000); }
       renderBackupInfo();

@@ -44,9 +44,39 @@
       document.head.appendChild(s);
     });
   }
-  async function getToken(interactive) {
+  // Als installierte App (Android) kommt die Antwort aus Googles Anmeldefenster nie zurück („popup_closed“).
+  // Dort deshalb ohne Fenster: zu Google weiterleiten, Google leitet mit dem Zugriffsschlüssel zurück zur App.
+  const standalone = () => !!((global.matchMedia && global.matchMedia('(display-mode: standalone)').matches) || (global.navigator && global.navigator.standalone));
+  const PENDING = 'handschrift-backup-pending';
+  function redirectForToken(action, interactive) {
+    const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    sessionStorage.setItem(PENDING, JSON.stringify({ state, action, at: Date.now() }));
+    const q = new URLSearchParams({ client_id: clientId(), redirect_uri: location.origin + location.pathname, response_type: 'token',
+      scope: SCOPE, include_granted_scopes: 'true', state });
+    if (interactive && !st.last) q.set('prompt', 'consent');
+    ui.status('Sicherung: Weiter zur Google-Anmeldung …');
+    location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + q);
+    return new Promise(() => {});   // die Seite wird verlassen
+  }
+  // nach der Rückkehr von Google: Schlüssel aus der Adresse holen und die angefangene Aktion fortsetzen
+  function takeRedirectToken() {
+    const h = location.hash || '';
+    if (!/[#&](access_token|error)=/.test(h)) return null;
+    const p = new URLSearchParams(h.slice(1));
+    history.replaceState(null, '', location.pathname + location.search);
+    let pend = null;
+    try { pend = JSON.parse(sessionStorage.getItem(PENDING) || 'null'); } catch (e) { /* egal */ }
+    sessionStorage.removeItem(PENDING);
+    if (!pend || pend.state !== p.get('state')) return { error: 'Antwort von Google passt nicht zur Anfrage' };
+    if (p.get('error')) return { error: p.get('error'), action: pend.action };
+    token = p.get('access_token'); tokenUntil = Date.now() + (+p.get('expires_in') || 3600) * 1000;
+    return { action: pend.action };
+  }
+
+  async function getToken(interactive, action) {
     if (token && Date.now() < tokenUntil - 60000) return token;
     if (!clientId()) throw new Error('Noch keine Google-Client-ID eingetragen');
+    if (standalone()) return redirectForToken(action || 'run', interactive);
     await loadGis();
     return new Promise((res, rej) => {
       const tc = global.google.accounts.oauth2.initTokenClient({
@@ -151,7 +181,7 @@
     busy = true;
     try {
       await ui.flush();
-      await getToken(interactive);
+      await getToken(interactive, 'run');
       ui.status('Sicherung: Verbinde mit Google Drive …');
       await ensureFolder();
       const remote = await listFiles();
@@ -181,7 +211,7 @@
     if (busy) return;
     busy = true;
     try {
-      await getToken(true);
+      await getToken(true, 'restore');
       ui.status('Wiederherstellen: Verbinde mit Google Drive …');
       await ensureFolder();
       const remote = await listFiles();
@@ -217,6 +247,11 @@
   function maybeAuto() {
     if (armed || busy || !st.auto || !clientId() || !st.last) return;   // erst nach der ersten Sicherung von Hand
     if (Date.now() - st.last < DAY || !onWifi()) return;
+    if (standalone()) {   // installierte App: kurz zu Google und zurück, nur wenn gerade keine Notiz offen ist
+      if (token && Date.now() < tokenUntil - 60000) { run(false).catch(() => {}); return; }
+      if (!ui.idle || ui.idle()) { busy = true; ui.flush().then(() => redirectForToken('auto', false)); }
+      return;
+    }
     armed = true;
     const go = () => {
       document.removeEventListener('pointerup', go, true);
@@ -230,6 +265,15 @@
   async function init(hooks) {
     ui = { ...ui, ...hooks };
     st = { ...st, ...((await kvGet('backup')) || {}) };
+    const back = takeRedirectToken();
+    if (back && back.error) {
+      ui.status('Sicherung: Google-Anmeldung fehlgeschlagen (' + back.error + ')', 6000);
+      if (back.action === 'auto') { st.last = Date.now() - DAY + 3600e3; await saveState(); }   // in einer Stunde wieder versuchen
+    } else if (back) {
+      const job = back.action === 'restore' ? restore() : run(back.action !== 'auto');
+      Promise.resolve(job).then(() => ui.done && ui.done(), (e) => { console.error(e); ui.status('Sicherung fehlgeschlagen: ' + e.message, 6000); });
+      return st;
+    }
     maybeAuto();
     document.addEventListener('visibilitychange', () => { if (!document.hidden) maybeAuto(); });
     setInterval(maybeAuto, 30 * 60 * 1000);
