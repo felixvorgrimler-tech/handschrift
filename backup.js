@@ -156,7 +156,7 @@
       await ensureFolder();
       const remote = await listFiles();
       const notes = (await kvGet('notes')) || [];
-      const todo = notes.filter((n) => (st.notes[n.id] || 0) < (n.updated || n.created || 1) || !remote[`notiz-${n.id}.hsb`]);
+      const todo = notes.filter((n) => !n.trashed && (st.notes[n.id] || 0) < (n.updated || n.created || 1) || !remote[`notiz-${n.id}.hsb`]);
       let i = 0;
       for (const n of todo) {
         ui.status(`Sicherung: ${++i}/${todo.length} „${n.title || 'Notiz'}“ …`);
