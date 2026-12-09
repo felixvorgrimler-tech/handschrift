@@ -44,7 +44,7 @@ const FILL_SCHEMA = {
         type: 'object',
         properties: {
           text: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' },
-          breite: { type: 'number' }, schrifthoehe: { type: 'number' },
+          breite: { type: 'number' }, schrifthoehe: { type: 'number' }, feld: { type: 'integer' },
         },
         required: ['text', 'x', 'y'],
       },

@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09h';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09i';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -1252,7 +1252,7 @@
         const poly = this.lassoPts;
         this.lassoPts = null; this.lassoAi = false;
         this.render();
-        if (!cancel && poly && poly.length > 3 && this.opts.onAiLasso) this.opts.onAiLasso(poly, [e.clientX, e.clientY]);
+        if (!cancel && poly && poly.length && this.opts.onAiLasso) this.opts.onAiLasso(poly, [e.clientX, e.clientY]);   // kurzes Tippen: ganze Seite
         return;
       }
       if (info.mode === 'lasso') {
@@ -2455,17 +2455,19 @@
     }
     if (play) { play.hidden = !audio; play.onclick = () => audio && playAudio(audio); }
     m.querySelector('[data-act="hand"]').hidden = !selected().some((s) => s.type === 'text' && s.text);
+    m.querySelector('[data-act="retext"]').hidden = !selected().some((s) => !s.type);
     m.hidden = false;
     m.style.left = Math.max(8, Math.min(window.innerWidth - m.offsetWidth - 8, at[0])) + 'px';
     m.style.top = Math.max(60, Math.min(window.innerHeight - m.offsetHeight - 8, at[1] + 14)) + 'px';
   }
   const selected = () => page.strokes.filter((s) => page.sel && page.sel.has(s.id));
-  const copyStroke = ({ bounds, hidden, ...s }, dx = 0, dy = 0) => ({ ...s, id: uid(), pts: s.pts.map((q) => [q[0] + dx, q[1] + dy, q[2]]) });
+  const copyStroke = ({ bounds, hidden, gt, ...s }, dx = 0, dy = 0) => ({ ...s, id: uid(), pts: s.pts.map((q) => [q[0] + dx, q[1] + dy, q[2]]) });
 
   function selAction(act, color) {
     const sel = selected();
     if (!sel.length) return;
     if (act === 'hand') { page.clearSelection(); textToHand(sel.filter((s) => s.type === 'text' && s.text)); return; }
+    if (act === 'retext') { retext(sel); return; }
     if (act === 'delete' || act === 'cut') {
       if (act === 'cut') state.clipboard = sel.map((s) => copyStroke(s));
       const ids = new Set(sel.map((s) => s.id));
@@ -2501,6 +2503,47 @@
       pushAction({ type: 'replace', before, after });
       page.render();
     }
+  }
+
+  // Lasso antippen: auf gesetztem Text die ganze Antwort auswählen, sonst Einfügen anbieten
+  function lassoTap(p, client) {
+    const pad = 4;
+    const hit = page.strokes.find((s) => s.gt && !s.hidden && s.bounds && p[0] >= s.bounds.x0 - pad && p[0] <= s.bounds.x1 + pad && p[1] >= s.bounds.y0 - pad && p[1] <= s.bounds.y1 + pad);
+    if (!hit) return pasteAt(p, client);
+    page.sel = new Set(page.strokes.filter((s) => s.gt && s.gt[0] === hit.gt[0]).map((s) => s.id));
+    page.render();
+    const b = page.selBounds();
+    selectionMenu(page.toClient(b.x0, b.y1));
+  }
+
+  // Ausgewählte Schrift durch neuen Text in eigener Handschrift ersetzen (an derselben Stelle, gleiche Größe und Farbe)
+  async function retext(sel) {
+    const ink = sel.filter((s) => !s.type);
+    if (!ink.length) return;
+    // ganze gesetzte Antworten mitnehmen, auch Striche außerhalb der Auswahl
+    const groups = new Set(ink.filter((s) => s.gt).map((s) => s.gt[0]));
+    const all = groups.size ? [...new Set([...ink, ...page.strokes.filter((s) => s.gt && groups.has(s.gt[0]))])] : ink;
+    const tagged = all.find((s) => s.gt);
+    const known = groups.size === 1 && all.every((s) => s.gt) ? tagged.gt[1] : '';
+    const text = prompt(known ? 'Text ändern:' : 'Was soll stattdessen dort stehen?', known);
+    if (text == null || text.trim() === known.trim()) return;
+    if (!(await useGlyphs())) { showStatus('Bitte zuerst die Buchstaben-Datei laden (Einstellungen)', 3000); return; }
+    let x, y, xh, right;
+    if (tagged && groups.size === 1) [, , x, y, xh, right] = tagged.gt;
+    else {   // eigene Schrift: Lage und Größe aus den Strichen schätzen
+      const b = boundsOf(all);
+      xh = Math.max(4, Math.min(Glyphs.xHeight(state.settings.lineSpacing) * 1.6, (b.y1 - b.y0) / 2.2));
+      x = b.x0; y = b.y1 - xh * 0.35;
+    }
+    const p = Math.max(0, pageOf(y));
+    const r = right || (sized(p) ? pX(p) + pW(p) - 8 : rightEdge());
+    const added = text.trim() ? glyphStrokes(text.trim(), { x, y }, Math.max(x + xh * 6, r), { color: all[0].color, width: all[0].width }, { xh }) : [];
+    const ids = new Set(all.map((s) => s.id));
+    page.strokes = page.strokes.filter((s) => !ids.has(s.id));
+    page.strokes.push(...added);
+    pushAction({ type: 'swap', removed: all, added });
+    page.clearSelection();
+    if (added.length) afterGlyphs(added); else page.render();
   }
 
   function pasteAt(p, client) {
@@ -3050,6 +3093,16 @@
   }
 
   async function aiLassoDone(poly, client) {
+    // nur getippt statt umkreist → die ganze Seite unter dem Finger
+    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+    for (const [x, y] of poly) { bx0 = Math.min(bx0, x); by0 = Math.min(by0, y); bx1 = Math.max(bx1, x); by1 = Math.max(by1, y); }
+    if (poly.length <= 3 || (bx1 - bx0 < 12 && by1 - by0 < 12)) {
+      const p = pageOf(poly[0][1]);
+      if (p < 0 || p >= pageCount()) return;
+      const x0 = pX(p), y0 = pTop(p), x1 = pX(p) + pW(p), y1 = pTop(p) + pH(p);
+      poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+      showStatus('Ganze Seite ausgewählt', 1500);
+    }
     const area = await lassoImage(poly);
     if (!area) return;
     aiArea = area;
@@ -3130,7 +3183,7 @@
         try {
           input = await bridgeAsk(bridge, { mode: 'fill', image, system: sys,
             prompt: task + '\nGib als Ergebnis erklaerung (1–3 Sätze) und eintraege (text, x, y in Pixeln des Bildes, '
-              + 'y = Grundlinie, optional breite und schrifthoehe = Höhe eines kleinen x in Pixeln) zurück.' });
+              + 'y = Grundlinie, optional feld = Nummer des Antwortfelds, breite und schrifthoehe = Höhe eines kleinen x in Pixeln) zurück.' });
         } catch (e) { out.textContent = e.message; out.className = 'cmsg info'; return; }
       } else {
       const { default: Anthropic, AuthenticationError, RateLimitError, APIConnectionError, APIError } = await import(new URL('lib/anthropic/sdk.mjs', location.href).href);
@@ -4017,13 +4070,16 @@
     text = TextPrep.prepare(text);
     if (text.length > MAX_TEXT) { text = text.slice(0, MAX_TEXT); showStatus(`Nur die ersten ${MAX_TEXT} Zeichen`, 3000); }
     const ls = state.settings.lineSpacing, lastPage = pageOf(at.y) + MAX_PAGES - 1;
-    const lines = Glyphs.layout(text, { x: at.x, y: at.y, right, lineSpacing: ls, xh: o.xh || Glyphs.xHeight(ls), pressure: ownPressure(), next: o.next || nextLineY });
+    const xh = o.xh || Glyphs.xHeight(ls);
+    const lines = Glyphs.layout(text, { x: at.x, y: at.y, right, lineSpacing: ls, xh, pressure: ownPressure(), next: o.next || nextLineY });
     const out = [];
+    // gt = [Gruppe, Text, x, Grundlinie, x-Höhe, rechter Rand]: damit lässt sich der Text später antippen und ändern
+    const gt = [uid(), text, +at.x.toFixed(2), +at.y.toFixed(2), +xh.toFixed(3), isFinite(right) && right < 1e5 ? +right.toFixed(1) : null];
     for (const ln of lines) {
       if (pageOf(ln.y) > lastPage) { showStatus(`Text nach ${MAX_PAGES} Seiten abgeschnitten`, 3000); break; }
       for (const pts of ln.strokes) {
         if (!pts.length) continue;
-        const st = { id: uid(), pts: pts.map((p) => [+p[0].toFixed(2), +p[1].toFixed(2), +p[2].toFixed(2)]), color: ink.color, width: ink.width };
+        const st = { id: uid(), pts: pts.map((p) => [+p[0].toFixed(2), +p[1].toFixed(2), +p[2].toFixed(2)]), color: ink.color, width: ink.width, gt };
         st.bounds = Ink.strokeBounds(st);
         out.push(st);
       }
@@ -4651,7 +4707,7 @@
       shape: () => state.shape,
       onReplace: (before, after) => pushAction({ type: 'replace', before, after }),
       onSelectionMenu: (at) => selectionMenu(at),
-      onLassoTap: (p, client) => pasteAt(p, client),
+      onLassoTap: (p, client) => lassoTap(p, client),
       onAiLasso: (poly, client) => aiLassoDone(poly, client),
       onStroke: (s) => pushAction({ type: 'add', strokes: [s] }),
       onPenButton: (code) => penButton(code),
@@ -5101,7 +5157,7 @@
         else navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller ? reloadOnce() : navigator.serviceWorker.addEventListener('controllerchange', reloadOnce));
       }
     }
-    window.__app = { state, page, pad, engine, fill: { lassoImage, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, gpad: () => gpad, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
+    window.__app = { state, page, pad, engine, fill: { lassoImage, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, gpad: () => gpad, lassoTap, selAction, aiLassoDone, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
   }
 
   init();

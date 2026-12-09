@@ -1,5 +1,5 @@
 // Sicherung in Google Drive: je Notiz eine Datei im Ordner „Handschrift-Backup“ (nur Geändertes wird neu hochgeladen),
-// dazu bibliothek.json mit Notizliste, Ordnern, Einstellungen, Stiften und Schriftproben.
+// dazu bibliothek.json mit Notizliste, Ordnern, Einstellungen, Stiften und Schriftproben sowie die eigene Buchstaben-Datei.
 // Zugriff nur auf Dateien, die diese App selbst angelegt hat (Berechtigung drive.file).
 (function (global) {
   'use strict';
@@ -176,6 +176,12 @@
   };
 
   // ---- Sichern ----
+  // kurzer Prüfwert (FNV-1a), um Änderungen an der Buchstaben-Datei zu erkennen
+  function hashText(t) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16) + ':' + t.length;
+  }
   async function run(interactive) {
     if (busy) return;
     busy = true;
@@ -194,6 +200,17 @@
         await upload(name, await packNote(n.id), remote[name] && remote[name].id);
         st.notes[n.id] = stamp;
         await saveState();   // nach jeder Notiz merken: ein Abbruch kostet nur die laufende Datei
+      }
+      // eigene Buchstaben (inklusive geübter Zeichen): nur bei Änderung hochladen
+      const glyphs = await kvGet('glyphLib');
+      if (glyphs) {
+        const txt = JSON.stringify(glyphs), h = hashText(txt);
+        if (st.glyphs !== h || !remote['meine-buchstaben.hwb']) {
+          ui.status('Sicherung: Buchstaben-Datei …');
+          await upload('meine-buchstaben.hwb', new Blob([txt], { type: 'application/json' }), remote['meine-buchstaben.hwb'] && remote['meine-buchstaben.hwb'].id);
+          st.glyphs = h;
+          await saveState();
+        }
       }
       // (der Claude-API-Schlüssel liegt getrennt und wird bewusst nicht gesichert)
       const lib = { v: 1, saved: Date.now(), notes, folders: (await kvGet('folders')) || [], settings: (await kvGet('settings')) || {},
@@ -234,6 +251,11 @@
         if (lib.pens) more.push(['pens', lib.pens]);
         if (lib.samples && lib.samples.length && !((await kvGet('samples')) || []).length) more.push(['samples', lib.samples]);
         if (lib.settings) more.push(['settings', { ...lib.settings, ...((await kvGet('settings')) || {}) }]);
+      }
+      // Buchstaben-Datei zurückholen, wenn auf diesem Gerät keine geladen ist
+      if (remote['meine-buchstaben.hwb'] && !(await kvGet('glyphLib'))) {
+        const gl = await (await g(`${API}/files/${remote['meine-buchstaben.hwb'].id}?alt=media`)).json();
+        if (gl && gl.meta && gl.meta.kind === 'glyphs') more.push(['glyphLib', gl]);
       }
       await kvSetMany(more);
       await saveState();
