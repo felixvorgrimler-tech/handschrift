@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09g';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09h';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -1529,7 +1529,7 @@
     samples: [],
   };
 
-  let page, pad, padStrokes = [];
+  let page, pad, gpad, padStrokes = [];
 
   function showStatus(msg, ms) {
     const el = $('status');
@@ -4534,9 +4534,91 @@
     await loadGlyphs();
     const st = Glyphs.stats();
     $('glyphReset').hidden = !st;
+    $('glyphPractice').hidden = !st;
     $('glyphInfo').textContent = !st ? 'Noch keine Buchstaben-Datei geladen – bis dahin schreibt die KI.'
       : `Geladen: ${st.chars} Zeichen, ${st.pieces} verbundene Stücke, ${st.words} ganze Wörter aus deinen Notizen.`
         + (state.settings.writer === 'ai' ? ' (Zurzeit ist aber die KI eingestellt.)' : '');
+  }
+
+  // ---------------- Zeichen üben (fehlende Zeichen für die Buchstaben-Datei) ----------------
+  // Ziffern zuerst: aus ihrer Höhe ergibt sich der Maßstab (Pixel je x-Höhe) und die Lage der Grundlinie
+  const PRACTICE = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '-', '=', '·', ':', '/', '%', '°', '√', '(', ')', '<', '>', '|', '!', '?', '[', ']', '{', '}', '*', '^', ';'];
+  const DIGIT_H = 1.55;   // Ziffernhöhe in x-Höhen, falls die Datei noch keine Ziffern hat
+  let practiceList = [], practiceIdx = 0, practiceCal = null;
+  function openPractice() {
+    // erst die fehlenden und selten vorhandenen Zeichen, Ziffern immer zuerst
+    const few = PRACTICE.filter((c) => Glyphs.count(c) < 3);
+    practiceList = few.length ? few : PRACTICE.slice();
+    if (!/\d/.test(practiceList[0])) practiceList.unshift('2');   // eine Ziffer zum Einmessen
+    practiceIdx = 0;
+    practiceCal = { scales: [], bases: [] };
+    $('practiceModal').hidden = false;
+    gpad.resize();
+    practiceGo(0);
+  }
+  function practiceGo(d) {
+    practiceIdx += d;
+    gpad.strokes = []; gpad.render();
+    if (practiceIdx >= practiceList.length) {
+      $('practiceChar').textContent = '✓';
+      $('practiceStep').textContent = '';
+      $('practiceInfo').textContent = 'Alle Zeichen geschafft. Jetzt am besten die Buchstaben-Datei speichern.';
+      return;
+    }
+    const ch = practiceList[practiceIdx];
+    $('practiceChar').textContent = ch;
+    $('practiceStep').textContent = `(${practiceIdx + 1} von ${practiceList.length})`;
+    $('practiceInfo').textContent = Glyphs.count(ch) ? `Schon ${Glyphs.count(ch)} Probe(n) von „${ch}“ vorhanden.` : `„${ch}“ fehlt bisher ganz.`;
+  }
+  // Striche in Zeichen aufteilen: Striche, die sich waagerecht überdecken oder fast berühren, gehören zusammen
+  function practiceClusters(strokes) {
+    const items = strokes.filter((s) => s.pts && s.pts.length).map((s) => {
+      const xs = s.pts.map((p) => p[0]), ys = s.pts.map((p) => p[1]);
+      return { pts: s.pts, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+    }).sort((a, b) => a.x0 - b.x0);
+    const out = [];
+    for (const it of items) {
+      const c = out[out.length - 1];
+      const slack = c ? Math.max(1.5, 0.12 * Math.max(c.x1 - c.x0, c.y1 - c.y0)) : 0;
+      if (c && it.x0 <= c.x1 + slack) { c.strokes.push(it.pts); c.x0 = Math.min(c.x0, it.x0); c.x1 = Math.max(c.x1, it.x1); c.y0 = Math.min(c.y0, it.y0); c.y1 = Math.max(c.y1, it.y1); }
+      else out.push({ strokes: [it.pts], x0: it.x0, x1: it.x1, y0: it.y0, y1: it.y1 });
+    }
+    return out;
+  }
+  const median = (a) => { const b = [...a].sort((x, y) => x - y); return b.length ? (b.length % 2 ? b[b.length >> 1] : (b[b.length / 2 - 1] + b[b.length / 2]) / 2) : NaN; };
+  function digitHeight() {   // Höhe der eigenen Ziffern laut Datei (x-Höhen)
+    const hs = [];
+    for (const d of '0123456789') for (const v of (Glyphs.data().glyphs[d] || [])) {
+      const ys = v.s.flat().map((p) => p[1]);
+      hs.push(Math.max(...ys) - Math.min(...ys));
+    }
+    return hs.length ? median(hs) : DIGIT_H;
+  }
+  async function practiceSave() {
+    const ch = practiceList[practiceIdx];
+    if (ch == null) return;
+    const cl = practiceClusters(gpad.strokes);
+    if (cl.length < 2) { alert('Bitte das Zeichen mehrmals nebeneinander schreiben (mit etwas Abstand).'); return; }
+    const isDigit = /\d/.test(ch);
+    if (isDigit) {   // Maßstab und Grundlinie aus den Ziffern
+      const H = digitHeight();
+      practiceCal.scales.push(median(cl.map((c) => c.y1 - c.y0)) / H);
+      practiceCal.bases.push(median(cl.map((c) => c.y1)));
+    }
+    if (!practiceCal.scales.length) { alert('Bitte zuerst eine Ziffer üben (daraus wird die Größe bestimmt).'); return; }
+    const s = median(practiceCal.scales), base = median(practiceCal.bases);
+    const pr = (Glyphs.data().meta.pressure) || 1.2;
+    // Ausreißer weglassen (versehentliche Punkte, zusammengeklebte Zeichen)
+    const mw = median(cl.map((c) => c.x1 - c.x0)), mh = median(cl.map((c) => c.y1 - c.y0));
+    const good = cl.filter((c) => (c.x1 - c.x0) <= mw * 1.8 + 2 && (c.y1 - c.y0) <= mh * 1.8 + 2 && (c.x1 - c.x0) + (c.y1 - c.y0) >= (mw + mh) * 0.4);
+    const vs = good.map((c) => ({
+      s: c.strokes.map((st) => st.map((p) => [+((p[0] - c.x0) / s).toFixed(3), +((p[1] - base) / s).toFixed(3), +(typeof p[2] === 'number' && p[2] > 0 ? Math.min(2, p[2] * 2) : pr).toFixed(2)])),
+      w: +((c.x1 - c.x0) / s).toFixed(3),
+    }));
+    const n = Glyphs.addSamples(ch, vs);
+    await Store.set('glyphLib', Glyphs.data());
+    showStatus(`${vs.length}× „${ch}“ übernommen (jetzt ${n} Proben)`, 2000);
+    practiceGo(1);
   }
 
   async function updateModelInfo() {
@@ -4585,6 +4667,17 @@
       background: (i) => pageBackground(i),
       template: (i) => tplOf(currentNote(), i),
       zoomBox: zwBox,
+    });
+    gpad = new Surface($('gpad'), {
+      settings: () => state.settings,
+      paper: () => 'lined',
+      singleLine: PAD_LINE,
+      fixedHeight: PAD_H,
+      tool: () => 'pen',
+      shape: () => 'line',
+      ink: () => ({ color: '#1b2a4a', width: 2.1 }),
+      onStroke: () => {},
+      onErase: () => {},
     });
     pad = new Surface($('pad'), {
       settings: () => state.settings,
@@ -4948,6 +5041,13 @@
       $('glyphFile').value = '';
       updateGlyphInfo();
     };
+    $('glyphPractice').onclick = openPractice;
+    $('practiceClose').onclick = () => { $('practiceModal').hidden = true; updateGlyphInfo(); };
+    $('gpadClear').onclick = () => { gpad.strokes = []; gpad.render(); };
+    $('gpadUndo').onclick = () => { gpad.strokes.pop(); gpad.render(); };
+    $('practiceSkip').onclick = () => practiceGo(1);
+    $('practiceSave').onclick = practiceSave;
+    $('practiceExport').onclick = () => shareFile(new File([JSON.stringify(Glyphs.data())], 'meine-buchstaben.hwb', { type: 'application/json' }));
     $('glyphReset').onclick = async () => {
       if (!confirm('Buchstaben-Datei von diesem Gerät entfernen?')) return;
       await Store.del('glyphLib');
@@ -5001,7 +5101,7 @@
         else navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller ? reloadOnce() : navigator.serviceWorker.addEventListener('controllerchange', reloadOnce));
       }
     }
-    window.__app = { state, page, pad, engine, fill: { lassoImage, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
+    window.__app = { state, page, pad, engine, fill: { lassoImage, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, gpad: () => gpad, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
   }
 
   init();

@@ -269,5 +269,14 @@ const Glyphs = (() => {
     }).filter((l) => l.strokes.length);
   }
 
-  return { use, ready, stats, layout, loadSkeleton, useSkeleton, xHeight };
+  // geübte Zeichen in die Bibliothek: neue Proben zuerst, höchstens 8 je Zeichen
+  function addSamples(ch, vs) {
+    if (!lib || !vs.length) return 0;
+    lib.glyphs[ch] = [...vs, ...(lib.glyphs[ch] || [])].slice(0, 8);
+    last = {};
+    return lib.glyphs[ch].length;
+  }
+  const count = (ch) => (lib && lib.glyphs[ch] ? lib.glyphs[ch].length : 0);
+  const data = () => lib;
+  return { use, ready, stats, layout, loadSkeleton, useSkeleton, xHeight, addSamples, count, data };
 })();

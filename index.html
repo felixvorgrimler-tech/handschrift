@@ -353,6 +353,32 @@
   </div>
 </div>
 
+<!-- Zeichen üben: fehlende Zeichen (vor allem Ziffern) für die Buchstaben-Datei nachschreiben -->
+<div id="practiceModal" class="modal" hidden>
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2>Zeichen üben <small id="practiceStep"></small></h2>
+      <button id="practiceClose" class="btn">Fertig</button>
+    </div>
+    <p class="hint">Schreib das Zeichen <b id="practiceChar" class="practice-char"></b> etwa <b>6-mal nebeneinander auf die Linie</b>,
+      mit kleinem Abstand dazwischen und so groß wie sonst im Heft. Erst die Ziffern, danach die Sonderzeichen.</p>
+    <p id="practiceInfo" class="hint small"></p>
+    <canvas id="gpad"></canvas>
+    <div class="row">
+      <button id="gpadClear" class="btn">Löschen</button>
+      <button id="gpadUndo" class="btn">↶</button>
+      <div class="spacer"></div>
+      <button id="practiceSkip" class="btn">Überspringen</button>
+      <button id="practiceSave" class="btn primary">Übernehmen und weiter</button>
+    </div>
+    <div class="row">
+      <p class="hint small grow">Die geübten Zeichen gelten sofort auf diesem Gerät. Damit sie auch nach dem Neuladen der
+        Datei aus Google Drive bleiben, die neue Datei speichern und dort meine-buchstaben.hwb damit ersetzen.</p>
+      <button id="practiceExport" class="btn">Buchstaben-Datei speichern</button>
+    </div>
+  </div>
+</div>
+
 <!-- Export -->
 <div id="exportModal" class="dmodal" hidden>
   <div class="dbox">
@@ -410,6 +436,7 @@
       <div class="row">
         <label class="btn">Buchstaben-Datei laden (.hwb)<input id="glyphFile" type="file" accept=".hwb,.json,application/json" hidden></label>
         <button id="glyphReset" class="btn" hidden>Entfernen</button>
+        <button id="glyphPractice" class="btn" hidden>Fehlende Zeichen üben</button>
       </div>
       <details class="hint small"><summary>Erweitert: stattdessen die KI benutzen</summary>
         <label>Umwandeln mit
