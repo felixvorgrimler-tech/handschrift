@@ -277,7 +277,7 @@ export async function route(req, url, readBody) {
     const list = await load('hausaufgaben.json', []);
     let h = list.find((x) => x.id === b.id);
     if (!h) { h = { id: String(b.id), erstellt: b.erstellt || Date.now() }; list.push(h); }
-    for (const k of ['text', 'fach', 'fachId', 'notiz', 'seite', 'erledigt', 'geloescht']) if (k in b) h[k] = b[k];
+    for (const k of ['text', 'fach', 'fachId', 'notiz', 'seite', 'rect', 'quelle', 'erledigt', 'geloescht']) if (k in b) h[k] = b[k];
     if ('faellig' in b) { h.faellig = b.faellig || null; h.festesDatum = !!b.faellig; h.erinnert = false; }
     if (!h.festesDatum && !h.erledigt) await refreshDue([h], acc);
     h.geaendert = Date.now();

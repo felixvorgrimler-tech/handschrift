@@ -22,6 +22,37 @@
     return String(v || '').slice(0, 10);
   };
 
+  // ---------------- Abgabedatum aus dem Text ----------------
+  // „bis Freitag“, „Do.“, „zum Mo“, „morgen“, „übermorgen“, „12.12.“ → festes Datum (nächster solcher Tag nach heute)
+  const WD = { montag: 1, dienstag: 2, mittwoch: 3, donnerstag: 4, freitag: 5, samstag: 6, sonntag: 0 };
+  const WD_SHORT = { mo: 1, di: 2, mi: 3, do: 4, fr: 5 };
+  function parseDue(text, now = new Date()) {
+    const t = ' ' + String(text || '').toLowerCase().replace(/\s+/g, ' ') + ' ';
+    const today = new Date(now); today.setHours(12, 0, 0, 0);
+    const m = /(?:^|[^\d.])(\d{1,2})\.(\d{1,2})\.(\d{2,4})?(?=[^\d]|$)/.exec(t);
+    if (m) {
+      const dd = +m[1], mm = +m[2];
+      if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+        let y = m[3] ? (+m[3] < 100 ? 2000 + +m[3] : +m[3]) : today.getFullYear();
+        let d = new Date(y, mm - 1, dd, 12);
+        if (!m[3] && d < today) d = new Date(y + 1, mm - 1, dd, 12);
+        if (d >= today) return { tag: ymd(d), wort: m[0].trim() };
+      }
+    }
+    if (/(?:^|[\s(,.;:])übermorgen(?=[\s.,;:!?)]|$)/.test(t)) return { tag: ymd(addDays(today, 2)), wort: 'übermorgen' };
+    if (/\bmorgen\b/.test(t.replace(/übermorgen/g, ' '))) return { tag: ymd(addDays(today, 1)), wort: 'morgen' };
+    let wd = null, wort = '';
+    const full = /\b(montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)s?\b/.exec(t);
+    if (full) { wd = WD[full[1]]; wort = full[1]; }
+    else {
+      const sh = /(?:^|\s)(?:bis|zum|zu|am|für|fuer|auf|nächsten|nächste|naechsten)\s+(mo|di|mi|do|fr)\b\.?/.exec(t) || /\b(mo|di|mi|do|fr)\.(?=\s|$)/.exec(t);
+      if (sh) { wd = WD_SHORT[sh[1]]; wort = sh[1]; }
+    }
+    if (wd === null) return null;
+    let n = (wd - today.getDay() + 7) % 7; if (n === 0) n = 7;
+    return { tag: ymd(addDays(today, n)), wort };
+  }
+
   // ---------------- Heimserver ----------------
   async function api(path, opts = {}) {
     const b = await H.bridge();
@@ -42,12 +73,16 @@
       // Server ist maßgeblich für Fälligkeit/Erinnert; lokale, noch nicht übertragene Einträge bleiben
       const map = new Map(r.liste.map((h) => [h.id, h]));
       for (const h of homework) if (!map.has(h.id) && h.offen) map.set(h.id, h);
+      // lokale Markierung (Rechteck in der Notiz) behalten, falls der Server sie noch nicht kennt
+      for (const h of homework) { const sv = map.get(h.id); if (sv && h.rect && !sv.rect) sv.rect = h.rect; }
       homework = [...map.values()];
       await H.store.set('hausaufgaben', homework);
+      changed();
       for (const h of homework.filter((x) => x.offen)) syncHomework(h);
     } catch (e) { /* offline: lokale Liste */ }
     return homework;
   }
+  function changed() { if (H.onChange) H.onChange(); }
   async function syncHomework(h) {
     try {
       // Datum und Erinnerung verwaltet der Server; nur Inhalt und Status schicken
@@ -56,6 +91,7 @@
       Object.assign(h, r.hausaufgabe); delete h.offen;
     } catch (e) { h.offen = true; }
     await H.store.set('hausaufgaben', homework);
+    changed();
   }
 
   // Fächer aus dem Stundenplan (für Auswahl und Farben)
@@ -175,6 +211,7 @@
     if (!rows.length) { body.insertAdjacentHTML('beforeend', '<p class="hint">In dieser Woche ist kein Unterricht eingetragen.</p>'); return; }
     const days = [0, 1, 2, 3, 4].map((i) => ymd(addDays(week, i)));
     const per = d.perioden.map((p) => periodInfo(p, d)).filter((x) => days.includes(x.day));
+    assignHomework(per);
     const t0 = toMin(rows[0].from), t1 = Math.max(...rows.map((r) => toMin(r.to)), ...per.map((x) => toMin(x.to)));
     const PX = 1.25;   // Pixel je Minute
     const grid = document.createElement('div');
@@ -198,11 +235,13 @@
       for (const x of list) {
         const same = list.filter((y) => toMin(y.from) < toMin(x.to) && toMin(y.to) > toMin(x.from));
         const n = Math.max(...same.map((y) => y.lane)) + 1;
-        const hw = homework.filter((h) => !h.erledigt && h.faellig === day && x.subj.some((s) => s.id === h.fachId));
+        const hw = x.hw || [];
+        const dot = !hw.length ? '' : hw.some((h) => !h.erledigt)
+          ? '<span class="sp-dot open" title="Hausaufgabe noch offen"></span>' : '<span class="sp-dot done" title="Hausaufgabe erledigt"></span>';
         const cls = ['sp-card', x.cancelled && 'cancel', x.exam && 'exam', x.subst && 'subst', x.additional && 'extra', x.event && 'event'].filter(Boolean).join(' ');
         const show = (arr, chg) => arr.map((v) => (v.old ? `<s>${esc(v.old)}</s> <em${chg ? ' class="chg"' : ''}>${esc(v.name)}</em>` : v.missing ? `<s>${esc(v.name)}</s>` : esc(v.name))).join(', ');
         html += `<div class="${cls}" data-i="${per.indexOf(x)}" style="top:${(toMin(x.from) - t0) * PX + 1}px;height:${Math.max(18, (toMin(x.to) - toMin(x.from)) * PX - 2)}px;left:${(x.lane / n) * 100}%;width:calc(${100 / n}% - 3px);--c:${esc(x.color || '#dfe6ee')}">
-          <div class="sp-subj">${show(x.subj)}${hw.length ? ' <span class="sp-hw" title="Hausaufgabe">📚</span>' : ''}</div>
+          ${dot}<div class="sp-subj">${show(x.subj)}</div>
           <div class="sp-meta">${show(x.teach, true)}${x.room.length ? ' · ' + show(x.room, true) : ''}</div>
           ${x.cancelled ? '<div class="sp-tag">Entfall</div>' : x.exam ? '<div class="sp-tag">Prüfung</div>' : x.text.length ? `<div class="sp-info">${esc(x.text[0])}</div>` : ''}
         </div>`;
@@ -214,17 +253,28 @@
     body.appendChild(grid);
     const legend = document.createElement('p');
     legend.className = 'hint small sp-legend';
-    legend.innerHTML = '<span class="lg cancel">Entfall</span> <span class="lg subst">Vertretung / Raumänderung</span> <span class="lg exam">Prüfung</span> <span>📚 Hausaufgabe fällig</span>';
+    legend.innerHTML = '<span class="lg cancel">Entfall</span> <span class="lg subst">Vertretung / Raumänderung</span> <span class="lg exam">Prüfung</span> <span><span class="sp-dot open"></span> Hausaufgabe offen</span> <span><span class="sp-dot done"></span> Hausaufgabe erledigt</span>';
     body.appendChild(legend);
+  }
+  // jede Hausaufgabe genau einer Stunde zuordnen: gleiche Uhrzeit, sonst die erste stattfindende Stunde des Fachs an dem Tag
+  function assignHomework(per) {
+    for (const x of per) x.hw = [];
+    for (const h of homework) {
+      if (h.geloescht || !h.faellig || !h.fachId) continue;
+      const cand = per.filter((x) => x.day === h.faellig && x.subj.some((s) => s.id === h.fachId)).sort((a, b) => toMin(a.from) - toMin(b.from));
+      if (!cand.length) continue;
+      const hit = (h.zeit && cand.find((x) => x.from === h.zeit)) || cand.find((x) => !x.cancelled) || cand[0];
+      hit.hw.push(h);
+    }
   }
   function lessonSheet(x) {
     const names = (arr) => arr.map((v) => (v.old ? `${esc(v.full || v.name)} <span class="hint">(statt ${esc(v.old)})</span>` : esc(v.full || v.name) + (v.missing ? ' <span class="hint">(fehlt)</span>' : ''))).join(', ') || '–';
-    const hw = homework.filter((h) => !h.erledigt && h.faellig === x.day && x.subj.some((s) => s.id === h.fachId));
+    const hw = x.hw || [];
     sheet(`<h3>${esc((x.fach && x.fach.longName) || x.subj.map((s) => s.name).join(', '))}</h3>
       <p>${fmtDay(x.day)}, ${x.from}–${x.to}${x.cancelled ? ' · <b class="red">Entfall</b>' : ''}${x.exam ? ' · <b>Prüfung</b>' : ''}${x.subst && !x.cancelled ? ' · <b class="orange">Vertretung/Änderung</b>' : ''}</p>
       <table class="sp-detail"><tr><td>Lehrkraft</td><td>${names(x.teach)}</td></tr><tr><td>Raum</td><td>${names(x.room)}</td></tr><tr><td>Klasse</td><td>${names(x.klasse)}</td></tr></table>
       ${x.text.map((t) => `<p class="sp-note">${esc(t)}</p>`).join('')}
-      ${hw.length ? '<h4>Hausaufgaben bis zu dieser Stunde</h4>' + hw.map((h) => `<p>📚 ${esc(h.text)}</p>`).join('') : ''}
+      ${hw.length ? '<h4>Hausaufgaben bis zu dieser Stunde</h4>' + hw.map((h) => `<p><span class="sp-dot ${h.erledigt ? 'done' : 'open'}"></span> ${h.erledigt ? '<s>' + esc(h.text) + '</s> (erledigt)' : esc(h.text)}</p>`).join('') : ''}
       <div class="row"><button class="btn primary" data-a="ha">+ Hausaufgabe für ${esc(x.subj.map((s) => s.name).join(', ') || 'diese Stunde')}</button></div>`,
     (a) => { if (a === 'ha') editHomework({ fachId: x.subj[0] && x.subj[0].id }); });
   }
@@ -258,7 +308,7 @@
       html += `<div class="ha-item${h.faellig && h.faellig <= tomorrow ? ' soon' : ''}" data-id="${esc(h.id)}">
         <button class="ha-check" data-a="done" title="Erledigt"></button>
         <span class="ha-subj" style="--c:${esc(subjColor(h.fachId))}">${esc(h.fach || subjName(h.fachId) || '–')}</span>
-        <div class="ha-text"><div>${esc(h.text || '(ohne Text)')}</div><div class="hint small">${when(h)}${h.zeit ? ', ' + h.zeit : ''}${h.notiz ? ' · <a data-a="notiz">zur Notiz</a>' : ''}</div></div>
+        <div class="ha-text"><div>${esc(h.text || '(ohne Text)')}</div><div class="hint small">${when(h)}${h.zeit ? ', ' + h.zeit : ''}${h.quelle === 'erkannt' ? ' · automatisch erkannt' : ''}${h.notiz ? ' · <a data-a="notiz">zur Notiz</a>' : ''}</div></div>
         <button class="btn" data-a="edit">✎</button></div>`;
     }
     if (done.length) html += '<details class="ha-done"><summary>Erledigt</summary>' + done.map((h) => `<div class="ha-item done" data-id="${esc(h.id)}"><button class="ha-check on" data-a="undo"></button><span class="ha-subj" style="--c:${esc(subjColor(h.fachId))}">${esc(h.fach || '–')}</span><div class="ha-text">${esc(h.text)}</div></div>`).join('') + '</details>';
@@ -287,6 +337,7 @@
       <label>Fach<select id="haFach"><option value="">– Fach wählen –</option>${opts}</select></label>
       <label>Bis wann?<select id="haWann"><option value="auto"${h.festesDatum ? '' : ' selected'}>Nächste Stunde des Fachs (automatisch)</option><option value="fix"${h.festesDatum ? ' selected' : ''}>Bestimmtes Datum</option></select></label>
       <input id="haDate" type="date" value="${esc(h.faellig || '')}"${h.festesDatum ? '' : ' hidden'}>
+      <p id="haDue" class="hint small"></p>
       ${subjects.length ? '' : '<p class="hint small">Fächer kommen aus WebUntis; dafür den Heimserver mit WebUntis verbinden (Einstellungen → Schule).</p>'}
       <div class="row">${isNew ? '' : '<button class="btn danger" data-a="del">Löschen</button>'}<div class="spacer"></div><button class="btn primary" data-a="save">Speichern</button></div>`,
     async (a) => {
@@ -312,9 +363,20 @@
         H.status(h.faellig ? `Hausaufgabe gespeichert: bis ${fmtDay(h.faellig)}` : 'Hausaufgabe gespeichert', 2500);
       } catch (e) { H.status('Gespeichert (wird übertragen, sobald der Heimserver erreichbar ist)', 3000); }
       await H.store.set('hausaufgaben', homework);
+      changed();
       if (!$('schoolModal').hidden) render();
     });
-    s.querySelector('#haWann').onchange = (e) => { s.querySelector('#haDate').hidden = e.target.value !== 'fix'; };
+    let manual = false;
+    s.querySelector('#haWann').onchange = (e) => { manual = true; s.querySelector('#haDate').hidden = e.target.value !== 'fix'; };
+    s.querySelector('#haDate').onchange = () => { manual = true; };
+    const autoDate = () => {
+      const r = parseDue(s.querySelector('#haText').value);
+      s.querySelector('#haDue').textContent = r ? `Erkannt: „${r.wort}“ → fällig ${fmtDay(r.tag)}` : '';
+      if (!r || manual) return;
+      s.querySelector('#haWann').value = 'fix'; s.querySelector('#haDate').value = r.tag; s.querySelector('#haDate').hidden = false;
+    };
+    s.querySelector('#haText').oninput = autoDate;
+    if (isNew) autoDate();
     setTimeout(() => s.querySelector('#haText').focus(), 50);
   }
 
@@ -461,9 +523,29 @@
   }
 
   // Hausaufgabe aus der Notiz heraus (Auswahlmenü): Text vorschlagen, Fach aus Titel/Ordner raten
-  async function fromNote({ text, noteId, page, words }) {
+  async function fromNote({ text, noteId, page, words, rect }) {
     await ensureSubjects();
-    editHomework({ text: text || '', notiz: noteId, seite: page, raten: words });
+    editHomework({ text: text || '', notiz: noteId, seite: page, raten: words, rect, quelle: 'notiz' });
+  }
+  // vom System in der Handschrift gefunden (Texterkennung): ohne Rückfrage eintragen, in der Notiz markieren
+  async function addDetected({ text, noteId, page, words }) {
+    await ensureSubjects();
+    const g = guessSubject(words || []);
+    const due = parseDue(text);
+    const h = { id: 'ha-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), erstellt: Date.now(), text,
+      fachId: g ? g.id : null, fach: g ? g.name : '', notiz: noteId, seite: page, quelle: 'erkannt',
+      faellig: due ? due.tag : null, festesDatum: !!due, offen: true };
+    homework.push(h);
+    await H.store.set('hausaufgaben', homework);
+    const { offen, festesDatum, zeit, erinnert, raten, ...send } = h;
+    try { const r = await post('/schule/hausaufgabe', send); Object.assign(h, r.hausaufgabe); delete h.offen; } catch (e) { /* später */ }
+    await H.store.set('hausaufgaben', homework);
+    changed();
+    return h;
+  }
+  // Markierungen für eine Notiz (für die Zeichenfläche)
+  function marksFor(noteId) {
+    return homework.filter((h) => h.notiz === noteId && !h.geloescht).map((h) => ({ rect: h.rect, seite: h.seite || 0, done: !!h.erledigt, text: h.text }));
   }
 
   function init(hooks) {
@@ -471,12 +553,12 @@
     document.querySelectorAll('#schoolTabs [data-t]').forEach((b) => { b.onclick = () => { tab = b.dataset.t; open(tab); }; });
     $('schoolClose').onclick = () => { $('schoolModal').hidden = true; };
     bindSettings();
-    H.store.get('hausaufgaben').then((l) => { homework = l || []; });
+    H.store.get('hausaufgaben').then((l) => { homework = l || []; changed(); });
     H.store.get('untisFaecher').then((l) => { if (l && !subjects.length) subjects = l; });
     // aus einer Benachrichtigung geöffnet
     if (location.hash === '#hausaufgaben') { history.replaceState(null, '', location.pathname + location.search); setTimeout(() => open('ha'), 300); }
     if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.open === 'hausaufgaben') open('ha'); });
   }
 
-  global.Schule = { init, open, renderSettings, fromNote, guessSubject, _test: { periodInfo, timeRows } };
+  global.Schule = { init, open, renderSettings, fromNote, addDetected, marksFor, guessSubject, parseDue, _test: { periodInfo, timeRows, assignHomework } };
 })(typeof self !== 'undefined' ? self : this);

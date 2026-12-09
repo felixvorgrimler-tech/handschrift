@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09o';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09p';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -685,6 +685,7 @@
         if (top < 0) b.fillRect(-far, top - 10, 2 * far, -top + 10);
         if (pTop(n) < bottom) b.fillRect(-far, pTop(n), 2 * far, bottom - pTop(n) + 10);
       }
+      if (this.opts.overlay) { b.save(); this.opts.overlay(b, top, bottom); b.restore(); }
       for (const g of this.ghosts) {
         b.fillStyle = 'rgba(80, 90, 120, .35)';
         b.font = `italic ${st.lineSpacing * 0.55}px system-ui, sans-serif`;
@@ -1822,6 +1823,7 @@
     $('library').hidden = false;
     closeTextPanel();
     renderLibrary();
+    if (navigator.onLine) setTimeout(() => indexHandwriting(3), 1500);
   }
   function showEditor() {
     document.body.classList.remove('in-library');
@@ -2477,7 +2479,8 @@
       const typed = sel.filter((s) => s.type === 'text' && s.text).map((s) => s.text);
       page.clearSelection();
       Schule.fromNote({ text: [...tagged, ...typed].join(' '), noteId: n.id, page: Math.max(0, pageOf(b.y0)),
-        words: [n.title, ...folderPath(n.folder).map((f) => f.name)] });
+        words: [n.title, ...folderPath(n.folder).map((f) => f.name)],
+        rect: [Math.round(b.x0), Math.round(b.y0), Math.round(b.x1), Math.round(b.y1)] });
       return;
     }
     if (act === 'delete' || act === 'cut') {
@@ -4616,6 +4619,55 @@
     return out;
   }
   // liest neue und geänderte Seiten ein, solange die Google-Anmeldung gilt (läuft nach jeder Sicherung)
+  // Hausaufgaben in der Notiz: Rahmen um die Stelle (oder Schild oben rechts auf der Seite), rot = offen, grün = erledigt
+  function drawHomeworkMarks(c, top, bottom) {
+    const n = currentNote();
+    if (!n || typeof Schule === 'undefined') return;
+    const ls = state.settings.lineSpacing;
+    for (const m of Schule.marksFor(n.id)) {
+      const col = m.done ? '#2e9d5b' : '#d9534f';
+      let x, y;
+      if (m.rect) {
+        const [x0, y0, x1, y1] = m.rect, pad = ls * 0.25;
+        if (y1 + pad < top || y0 - pad > bottom) continue;
+        c.strokeStyle = col; c.lineWidth = 2.2; c.setLineDash([7, 5]);
+        c.beginPath(); c.roundRect(x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad, 8); c.stroke(); c.setLineDash([]);
+        x = x0 - pad; y = y0 - pad - ls * 0.62;
+      } else {
+        const p = m.seite || 0;
+        x = pX(p) + pW(p) - ls * 3.4; y = pTop(p) + ls * 0.35;
+        if (y > bottom || y + ls < top) continue;
+      }
+      const fs = ls * 0.4, label = m.done ? 'HA ✓' : 'HA';
+      c.font = `bold ${fs}px system-ui, sans-serif`;
+      const w = c.measureText(label).width + fs * 1.9, hgt = fs * 1.5;
+      c.fillStyle = col; c.beginPath(); c.roundRect(x, y, w, hgt, hgt / 2); c.fill();
+      c.fillStyle = '#fff'; c.beginPath(); c.arc(x + fs * 0.75, y + hgt / 2, fs * 0.28, 0, Math.PI * 2); c.fill();
+      c.fillText(label, x + fs * 1.35, y + hgt * 0.72);
+    }
+  }
+  // Hausaufgaben in eingelesenem Text finden: Zeilen wie „HA: S. 56 Nr. 4“, „Hausaufgabe – AB fertig bis Freitag“
+  const HA_RX = /^\s*(?:h\s?a|hü|hausaufgaben?|hausi)\s*(?:[:\-–=>.)]|bis\b)\s*(.*)$|^\s*hausaufgaben?\b\s*(.*)$/i;
+  async function detectHomework(n, p, text) {
+    if (typeof Schule === 'undefined' || !text) return;
+    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+    const seen = new Set((await Store.get('haErkannt')) || []);
+    let added = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const m = HA_RX.exec(lines[i]);
+      if (!m) continue;
+      let t = (m[1] ?? m[2] ?? '').trim();
+      if (t.length < 3 && lines[i + 1]) t = lines[i + 1];
+      if (/^bis\b/i.test(lines[i].replace(/^\s*\S+\s*/, ''))) t = 'bis ' + t;
+      if (t.length < 3) continue;
+      const key = hashStr(n.id + ':' + fold(t).replace(/[^a-z0-9]/g, ''));
+      if (seen.has(key)) continue;
+      seen.add(key);
+      await Schule.addDetected({ text: t, noteId: n.id, page: +p, words: [n.title, ...folderPath(n.folder).map((f) => f.name)] });
+      added++;
+    }
+    if (added) { await Store.set('haErkannt', [...seen].slice(-500)); showStatus(`Hausaufgabe in „${n.title}“ erkannt und eingetragen`, 4000); }
+  }
   async function indexHandwriting(maxMin = 50) {
     if (indexing || !Backup.hasToken || !Backup.hasToken()) return;
     indexing = true;
@@ -4645,6 +4697,7 @@
         cur.pages[t.p] = { sig, text: text.replace(/﻿/g, '').replace(/\r/g, '').trim() };
         idx.set(t.n.id, cur);
         await Store.set('ocr:' + t.n.id, cur);
+        try { await detectHomework(t.n, t.p, cur.pages[t.p].text); } catch (e) { console.warn('HA erkennen', e); }
         done++;
       }
     } catch (e) { err = e; console.warn('Einlesen für die Suche', e); }
@@ -4857,6 +4910,7 @@
       onView: (sf) => { updatePill(sf); if (ZW.on && zp) zp.scheduleRender(); },
       background: (i) => pageBackground(i),
       template: (i) => tplOf(currentNote(), i),
+      overlay: (c, top, bottom) => drawHomeworkMarks(c, top, bottom),
       zoomBox: zwBox,
     });
     gpad = new Surface($('gpad'), {
@@ -5054,6 +5108,7 @@
     Schule.init({
       bridge: bridgeConf, fetchB: bridgeFetch, store: Store, status: showStatus,
       setBridge: async (b) => { await Store.set('bridge', b); },
+      onChange: () => { if (page && state.noteId) page.render(); },
       openAt: async (id, p) => { await openNote(id); goToPage(p || 0); },
     });
     $('bridgeTest').onclick = async () => {
