@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09b';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -1649,15 +1649,19 @@
     for (const [p, list] of bucketByPage(strokes)) pages.set(p, list.map(snap));
     savedPages = { id, pages, old };
   }
-  // schreibt nur geänderte Seiten; meldet, ob Seite 1 betroffen war (für das Vorschaubild)
+  // schreibt nur geänderte Seiten; meldet, ob Seite 1 betroffen war (für das Vorschaubild) und ob sich
+  // überhaupt etwas geändert hat (nur dann gilt die Notiz als bearbeitet)
   async function saveNoteStrokes(id, strokes) {
     const buckets = bucketByPage(strokes);
-    const prev = savedPages && savedPages.id === id && !savedPages.old ? savedPages.pages : null;
+    const base = savedPages && savedPages.id === id ? savedPages.pages : null;
+    const prev = base && !savedPages.old ? base : null;
     const puts = [], dels = [], snapNew = new Map();
-    let first = !prev;
+    let first = !prev, changed = !base;
     for (const [p, list] of buckets) {
       const sn = list.map(snap);
       snapNew.set(p, sn);
+      const b0 = base && base.get(p);
+      if (!(b0 && b0.length === list.length && list.every((q, i) => sameSnap(b0[i], q)))) changed = true;
       const was = prev && prev.get(p);
       if (was && was.length === list.length && list.every((q, i) => sameSnap(was[i], q))) continue;
       if (p === 0) first = true;
@@ -1668,9 +1672,10 @@
     if (prev) oldPages = [...prev.keys()];
     else { const head = await Store.get('note:' + id); oldPages = head && head.v === 2 ? head.pages : []; }
     for (const p of oldPages) if (!buckets.has(p)) { dels.push('notep:' + id + ':' + p); if (p === 0) first = true; }
+    if (base) for (const p of base.keys()) if (!buckets.has(p)) changed = true;
     await Store.setMany(puts, dels);
     savedPages = { id, pages: snapNew };
-    return first;
+    return { first, changed };
   }
 
   let saveTimer = null, viewTimer = null, placePageNav = () => {};
@@ -1682,8 +1687,8 @@
     clearTimeout(saveTimer); saveTimer = null;
     const n = currentNote();
     if (!n) return;
-    const first = await saveNoteStrokes(n.id, page.strokes);
-    n.updated = Date.now();
+    const { first, changed } = await saveNoteStrokes(n.id, page.strokes);
+    if (changed) n.updated = Date.now();   // nur Öffnen/Blättern ändert das Datum nicht (wie Notewise)
     n.pages = Math.max(n.pages || 1, pageOf(page.contentBottom()) + 1);
     const bg0 = n.backgrounds && n.backgrounds.find((x) => x.page === 0);
     if ((first || !n.thumb) && (!bg0 || pageBackground(0, false))) n.thumb = makeThumb(page.strokes);
@@ -2699,6 +2704,7 @@
     n.pages = Math.max(pageCount(), first + doc.numPages);
     bgCache.clear();
     page.resize();
+    n.updated = Date.now();
     await saveNow();
     goToPage(first);
     showStatus(`${doc.numPages} PDF-Seite${doc.numPages === 1 ? '' : 'n'} eingefügt`, 2500);
@@ -2740,6 +2746,7 @@
   }
   // nach Seitenänderungen: Rückgängig passt nicht mehr, Ansichten neu
   async function pagesChanged(goto) {
+    const cn = currentNote(); if (cn) cn.updated = Date.now();
     await saveNow(); state.undo = []; state.redo = [];
     page.resize();
     if (!$('pageSide').hidden) renderPageThumbs();
@@ -3582,6 +3589,7 @@
     $('tplModal').hidden = true;
     const cur = n.size || { name: 'A4', landscape: false };
     if (cur.name !== tplSize.name || !!cur.landscape !== tplSize.landscape) await changePageSize(tplSize);
+    n.updated = Date.now();
     await saveLibrary();
     await saveNow();
     page.render();
