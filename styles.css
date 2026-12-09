@@ -143,6 +143,12 @@ body.with-pages #stage { left: 168px; }
 .hint.small { font-size: 13px; }
 .modal input[type=text] { width: 100%; padding: 8px 10px; border: 1px solid var(--ui-border); border-radius: 8px; font-size: 16px; -webkit-user-select: text; user-select: text; }
 #sampleText { font-size: 18px; margin-top: 4px; }
+.text-hits { grid-column: 1 / -1; margin-top: 8px; }
+.text-hits h3 { font-size: 15px; margin: 8px 0; }
+.text-hit { display: block; width: 100%; text-align: left; background: var(--ui); border: 1px solid var(--ui-border); border-radius: 10px; padding: 8px 12px; margin: 6px 0; font: inherit; color: inherit; cursor: pointer; }
+.text-hit .pg { opacity: .65; font-size: 13px; }
+.text-hit .snip { font-size: 13px; opacity: .85; margin-top: 3px; }
+.text-hit mark { background: #ffe58a; color: #000; border-radius: 3px; padding: 0 2px; }
 .practice-char { font-size: 28px; padding: 0 6px; }
 #pad, #gpad, #testCanvas { display: block; width: 100%; margin-top: 10px; border: 1px solid var(--ui-border); border-radius: 10px; background: var(--paper); touch-action: none; }
 #testCanvas { touch-action: auto; }

@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09i';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09j';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2001,8 +2001,9 @@
       grid.appendChild(card);
     }
     if (!folders.length && !notes.length) {
-      grid.innerHTML = `<p class="empty">${q ? 'Nichts gefunden.' : trashView ? 'Der Papierkorb ist leer.' : lib.filter === 'fav' ? 'Noch keine Favoriten. Im Menü ••• einer Notiz: „Zu Favoriten“.' : 'Noch leer. Unten rechts mit + eine Notiz oder einen Ordner anlegen.'}</p>`;
+      grid.innerHTML = `<p class="empty">${q ? 'Keine Notiz mit diesem Titel.' : trashView ? 'Der Papierkorb ist leer.' : lib.filter === 'fav' ? 'Noch keine Favoriten. Im Menü ••• einer Notiz: „Zu Favoriten“.' : 'Noch leer. Unten rechts mit + eine Notiz oder einen Ordner anlegen.'}</p>`;
     }
+    if (q) renderTextHits(grid, q);
     $('libFab').hidden = trashView;
     updateSelBar();
   }
@@ -4560,14 +4561,137 @@
       Array.from({ length: 13 }, (_, i) => `<option value="${i}">Vorlage ${i + 1}</option>`).join('');
     sel.value = state.settings.style;
   }
+  // ---------------- Suche in der Handschrift ----------------
+  // Jede Seite (Hintergrund + Striche) wird als Bild gerendert und über Google Drive in Text umgewandelt.
+  // Gespeichert je Notiz unter 'ocr:<id>' = { pages: { seite: { sig, text } } }; sig erkennt geänderte Seiten.
+  let textIdx = null, indexing = false, indexInfo = '';
+  async function loadTextIndex() {
+    if (textIdx) return textIdx;
+    const ids = state.notes.map((n) => n.id);
+    const vals = await Store.getMany(ids.map((id) => 'ocr:' + id));
+    textIdx = new Map();
+    ids.forEach((id, i) => { if (vals[i]) textIdx.set(id, vals[i]); });
+    return textIdx;
+  }
+  const fold = (t) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss');
+  function hashStr(t) { let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
+  // Seitenlage einer beliebigen Notiz (ohne sie zu öffnen), wie setPageLayout/pTop
+  function noteGeo(n) {
+    const PH = sizeHeight(n.size), sizes = n.sizes || [], tops = [];
+    let y = 0;
+    for (const [, h] of sizes) { tops.push(y); y += h; }
+    const w = (p) => (p < sizes.length ? sizes[p][0] : PAGE_W), h = (p) => (p < sizes.length ? sizes[p][1] : PH);
+    const top = (p) => (sizes.length ? (p < sizes.length ? tops[p] : y + (p - sizes.length) * PH) : p * PH);
+    return { w, h, top, x: (p) => (PAGE_W - w(p)) / 2 };
+  }
+  async function renderNotePageJpeg(n, p, strokes, bg) {
+    const geo = noteGeo(n), w = geo.w(p), h = geo.h(p), x0 = geo.x(p), y0 = geo.top(p);
+    const k = Math.min(2.5, 2000 / Math.max(w, h));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+    const c = cv.getContext('2d');
+    c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+    c.setTransform(k, 0, 0, k, -x0 * k, -y0 * k);
+    if (bg) {
+      const blob = await Store.get(`bg:${n.id}:${p}`);
+      if (blob) { const bmp = await createImageBitmap(blob); c.drawImage(bmp, bg.rect[0], y0 + bg.rect[1], bg.rect[2], bg.rect[3]); if (bmp.close) bmp.close(); }
+    }
+    for (const st of strokes) {
+      if (st.hidden || st.type === 'audio') continue;
+      try { if (!st.bounds) st.bounds = Ink.strokeBounds(st); Ink.drawStroke(c, st, 1); } catch (e) { /* einzelne Objekte (z. B. Bilder) dürfen fehlen */ }
+    }
+    const out = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
+    cv.width = cv.height = 0;
+    return out;
+  }
+  // liest neue und geänderte Seiten ein, solange die Google-Anmeldung gilt (läuft nach jeder Sicherung)
+  async function indexHandwriting(maxMin = 50) {
+    if (indexing || !Backup.hasToken || !Backup.hasToken()) return;
+    indexing = true;
+    const t0 = Date.now();
+    let done = 0, total = 0, fresh = 0, err = null;
+    try {
+      const idx = await loadTextIndex();
+      const todo = [];
+      for (const n of liveNotes()) {
+        const head = await Store.get('note:' + n.id);
+        const sp = head && head.v === 2 ? head.pages : [];
+        const pages = [...new Set([...sp, ...(n.backgrounds || []).map((b) => b.page)])].sort((a, b) => a - b);
+        for (const p of pages) todo.push({ n, p, hasStrokes: sp.includes(p) });
+      }
+      total = todo.length;
+      for (const t of todo) {
+        if (Date.now() - t0 > maxMin * 60000 || !Backup.hasToken()) break;
+        const strokes = t.hasStrokes ? (await Store.get(`notep:${t.n.id}:${t.p}`)) || [] : [];
+        const bg = (t.n.backgrounds || []).find((b) => b.page === t.p);
+        const sig = hashStr(strokes.length + ':' + strokes.map((s) => s.id).join(',') + ':' + (bg ? bg.rect.join(',') : ''));
+        const cur = idx.get(t.n.id) || { pages: {} };
+        if (cur.pages[t.p] && cur.pages[t.p].sig === sig) { fresh++; continue; }
+        if (!strokes.length && !bg) { fresh++; continue; }
+        if (done % 5 === 0) showStatus(`Suche: Seiten werden eingelesen (${fresh + done + 1} von ${total}) …`, 4000);
+        const blob = await renderNotePageJpeg(t.n, t.p, strokes, bg);
+        const text = await Backup.ocrImage(blob, `lesen-${t.n.id}-${t.p}.jpg`);
+        cur.pages[t.p] = { sig, text: text.replace(/﻿/g, '').replace(/\r/g, '').trim() };
+        idx.set(t.n.id, cur);
+        await Store.set('ocr:' + t.n.id, cur);
+        done++;
+      }
+    } catch (e) { err = e; console.warn('Einlesen für die Suche', e); }
+    finally {
+      indexing = false;
+      indexInfo = total ? `Durchsuchbar: ${Math.min(total, fresh + done)} von ${total} Seiten` : '';
+      if (done || err) showStatus(err ? 'Suche: Einlesen unterbrochen (' + err.message + ')' : `Suche: ${done} Seiten eingelesen`, 3000);
+      if (!$('settingsModal') || !$('settingsModal').hidden) renderBackupInfo();
+    }
+  }
+  // Treffer im eingelesenen Text: Notiz, Seite, Ausschnitt mit Markierung
+  function renderTextHits(grid, q) {
+    if (!textIdx) { loadTextIndex().then(() => { if (lib.search.trim().toLowerCase() === q) renderLibrary(); }); return; }
+    const fq = fold(q), hits = [];
+    for (const n of liveNotes()) {
+      const e = textIdx.get(n.id);
+      if (!e) continue;
+      for (const [p, v] of Object.entries(e.pages)) {
+        const ft = fold(v.text || '');
+        const i = ft.indexOf(fq);
+        if (i < 0) continue;
+        // fold() ändert die Länge nur bei ß → ss; für den Ausschnitt reicht die ungefähre Stelle
+        const raw = v.text.replace(/\s+/g, ' '), j = Math.max(0, Math.min(raw.length, i));
+        hits.push({ n, p: +p, before: raw.slice(Math.max(0, j - 40), j), match: raw.slice(j, j + q.length), after: raw.slice(j + q.length, j + q.length + 60) });
+        if (hits.length >= 80) break;
+      }
+    }
+    const box = document.createElement('div');
+    box.className = 'text-hits';
+    box.innerHTML = `<h3>In deiner Handschrift ${hits.length ? `(${hits.length}${hits.length >= 80 ? '+' : ''})` : ''}</h3>`;
+    if (!hits.length) {
+      const p = document.createElement('p'); p.className = 'hint small';
+      p.textContent = textIdx.size ? 'Keine Treffer in den eingelesenen Seiten.' : 'Noch keine Seiten eingelesen. Das passiert automatisch nach der nächsten Google-Drive-Sicherung (Einstellungen → Jetzt sichern).';
+      box.appendChild(p);
+    }
+    for (const h of hits) {
+      const row = document.createElement('button');
+      row.className = 'text-hit';
+      row.innerHTML = '<b></b> <span class="pg"></span><div class="snip"><span></span><mark></mark><span></span></div>';
+      row.querySelector('b').textContent = h.n.title || 'Notiz';
+      row.querySelector('.pg').textContent = 'Seite ' + (h.p + 1);
+      const sp = row.querySelectorAll('.snip > *');
+      sp[0].textContent = (h.before.length >= 40 ? '…' : '') + h.before; sp[1].textContent = h.match; sp[2].textContent = h.after + '…';
+      row.onclick = async () => { await openNote(h.n.id); goToPage(h.p); };
+      box.appendChild(row);
+    }
+    grid.appendChild(box);
+  }
+
   function renderBackupInfo() {
     const b = Backup.state();
     $('bkAuto').checked = b.auto !== false;
     $('bkClient').value = b.clientId || '';
     const ready = Backup.hasClient();
     $('bkNow').disabled = $('bkRestore').disabled = !ready;
-    $('bkInfo').textContent = !ready ? 'Noch nicht eingerichtet: Es fehlt die Google-Client-ID (unten eintragen).'
-      : b.last ? 'Letzte Sicherung: ' + fmtWhen(b.last) : 'Noch nie gesichert. Einmal „Jetzt sichern“ tippen, danach läuft es automatisch.';
+    $('bkInfo').textContent = (!ready ? 'Noch nicht eingerichtet: Es fehlt die Google-Client-ID (unten eintragen).'
+      : b.last ? 'Letzte Sicherung: ' + fmtWhen(b.last) : 'Noch nie gesichert. Einmal „Jetzt sichern“ tippen, danach läuft es automatisch.')
+      + (indexInfo ? ' · ' + indexInfo : '');
   }
   async function saveSettings() {
     await Store.set('settings', state.settings);
@@ -5061,7 +5185,7 @@
     $('setLine').onchange = () => { state.settings.lineSpacing = +$('setLine').value; saveSettings(); };
     $('setFinger').onchange = () => { state.settings.finger = $('setFinger').checked; saveSettings(); };
     // Sicherung in Google Drive
-    Backup.init({ status: showStatus, flush: async () => { if (state.noteId && saveTimer) await saveNow(); }, idle: () => !state.noteId, done: () => { renderBackupInfo(); if (typeof renderLibrary === 'function') renderLibrary(); } }).then(renderBackupInfo);
+    Backup.init({ status: showStatus, flush: async () => { if (state.noteId && saveTimer) await saveNow(); }, idle: () => !state.noteId, done: () => { renderBackupInfo(); if (typeof renderLibrary === 'function') renderLibrary(); indexHandwriting(); } }).then(renderBackupInfo);
     $('bkNow').onclick = async () => {
       try { await Backup.run(true); } catch (e) { console.error(e); showStatus('Sicherung fehlgeschlagen: ' + e.message, 6000); }
       renderBackupInfo();
@@ -5157,7 +5281,7 @@
         else navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller ? reloadOnce() : navigator.serviceWorker.addEventListener('controllerchange', reloadOnce));
       }
     }
-    window.__app = { state, page, pad, engine, fill: { lassoImage, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, gpad: () => gpad, lassoTap, selAction, aiLassoDone, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
+    window.__app = { state, page, pad, engine, fill: { lassoImage, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, gpad: () => gpad, lassoTap, selAction, aiLassoDone, indexHandwriting, renderNotePageJpeg, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
   }
 
   init();

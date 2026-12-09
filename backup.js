@@ -303,5 +303,20 @@
   }
   const configure = async (patch) => { Object.assign(st, patch); if ('clientId' in patch) { token = null; } await saveState(); maybeAuto(); };
 
-  global.Backup = { init, run, restore, configure, state: () => st, onWifi, packNote, unpackNote, hasClient: () => !!clientId() };
+  // ---- Texterkennung über Google Drive: Bild als Google-Dokument hochladen (Drive liest dabei den Text), ----
+  // ---- Text abholen, Dokument sofort wieder löschen. Nur mit gültiger Anmeldung (läuft nach einer Sicherung). ----
+  const hasToken = () => !!token && Date.now() < tokenUntil - 120000;
+  let folderChecked = false;
+  async function ocrImage(blob, name) {
+    if (!hasToken()) throw new Error('Keine Google-Anmeldung');
+    if (!folderChecked || !st.folderId) { await ensureFolder(); folderChecked = true; }
+    const meta = { name, mimeType: 'application/vnd.google-apps.document', parents: [st.folderId] };
+    const b = 'hsb' + Math.random().toString(36).slice(2);
+    const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: ${blob.type || 'image/jpeg'}\r\n\r\n`, blob, `\r\n--${b}--`]);
+    const f = await (await g(`${UP}/files?uploadType=multipart&ocrLanguage=de&fields=id`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body })).json();
+    try { return await (await g(`${API}/files/${f.id}/export?mimeType=text/plain`)).text(); }
+    finally { fetch(`${API}/files/${f.id}`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } }).catch(() => {}); }
+  }
+
+  global.Backup = { init, run, restore, configure, state: () => st, onWifi, packNote, unpackNote, hasClient: () => !!clientId(), hasToken, ocrImage };
 })(typeof self !== 'undefined' ? self : this);
