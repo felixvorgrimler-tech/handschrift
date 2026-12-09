@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09j';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09k';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -1897,6 +1897,8 @@
     entry('Startseite', ICON.home, home, () => libGo(null));
     entry('Zuletzt geöffnet', ICON.clock, lib.folder === 'recent' && !lib.search, () => libGo('recent'));
     entry('Meine Handschrift', ICON.hand, false, () => $('btnHand').click());
+    entry('Stundenplan', '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4M8 13h2M12 13h2M16 13h1M8 16.5h2M12 16.5h2"/></svg>', false, () => Schule.open('plan'));
+    entry('Hausaufgaben', '<svg viewBox="0 0 24 24"><path d="M5 4.5h11a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z"/><path d="M9 9h6M9 12.5h6M9 16h3"/></svg>', false, () => Schule.open('ha'));
     nav.insertAdjacentHTML('beforeend', '<div class="side-title">Ordner</div>');
     for (const f of state.folders.filter((x) => x.parent === null).sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }))) {
       entry(f.name, `<svg viewBox="0 0 24 24" style="color:${f.color || FOLDER_COLORS[0]}"><path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4.5l2 2H19A1.5 1.5 0 0 1 20.5 9v9A1.5 1.5 0 0 1 19 19.5H5A1.5 1.5 0 0 1 3.5 18z" fill="currentColor" stroke="none"/></svg>`,
@@ -2469,6 +2471,15 @@
     if (!sel.length) return;
     if (act === 'hand') { page.clearSelection(); textToHand(sel.filter((s) => s.type === 'text' && s.text)); return; }
     if (act === 'retext') { retext(sel); return; }
+    if (act === 'homework') {
+      const n = currentNote(), b = page.selBounds();
+      const tagged = [...new Set(sel.filter((s) => s.gt).map((s) => s.gt[1]))];
+      const typed = sel.filter((s) => s.type === 'text' && s.text).map((s) => s.text);
+      page.clearSelection();
+      Schule.fromNote({ text: [...tagged, ...typed].join(' '), noteId: n.id, page: Math.max(0, pageOf(b.y0)),
+        words: [n.title, ...folderPath(n.folder).map((f) => f.name)] });
+      return;
+    }
     if (act === 'delete' || act === 'cut') {
       if (act === 'cut') state.clipboard = sel.map((s) => copyStroke(s));
       const ids = new Set(sel.map((s) => s.id));
@@ -5040,6 +5051,11 @@
     };
     $('setBridgeUrl').onchange = saveBridge;
     $('setBridgeKey').onchange = saveBridge;
+    Schule.init({
+      bridge: bridgeConf, fetchB: bridgeFetch, store: Store, status: showStatus,
+      setBridge: async (b) => { await Store.set('bridge', b); },
+      openAt: async (id, p) => { await openNote(id); goToPage(p || 0); },
+    });
     $('bridgeTest').onclick = async () => {
       await saveBridge();
       const b = await bridgeConf();
@@ -5172,6 +5188,7 @@
       fillStyleSelect();
       updateModelInfo();
       $('settingsModal').hidden = false;
+      Schule.renderSettings();
     };
     $('settingsClose').onclick = () => { $('settingsModal').hidden = true; };
     $('setPaper').onchange = () => {

@@ -1,0 +1,281 @@
+// Schul-Teil der Brücke: Stundenplan und Fehlzeiten aus WebUntis, Hausaufgaben mit Fälligkeit und
+// Erinnerungen als Push-Nachricht (Tablet und Handy). Ohne Zusatzpakete (nur Node-Bordmittel).
+//
+// WebUntis: Zugang über die „Freigabe“ aus der Untis-App (Benutzername + geheimer Schlüssel), wie Untis Mobile.
+// Jeder Aufruf meldet sich mit einem Einmal-Code (TOTP) an, es wird kein Passwort gespeichert.
+// Gespeichert in ~/.config/handschrift-bruecke/: untis.json (Zugang), hausaufgaben.json, push.json, vapid.json
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createHmac, createECDH, createPrivateKey, createPublicKey, sign as cSign, hkdfSync, createCipheriv, randomBytes, generateKeyPairSync } from 'node:crypto';
+
+let CONF = '';
+const file = (n) => join(CONF, n);
+async function load(n, def) { try { return JSON.parse(await readFile(file(n), 'utf8')); } catch { return def; } }
+async function save(n, v) { await mkdir(CONF, { recursive: true, mode: 0o700 }); await writeFile(file(n), JSON.stringify(v, null, 1), { mode: 0o600 }); }
+
+// ---------------- Datum ----------------
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const monday = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+
+// ---------------- WebUntis (Mobil-Schnittstelle) ----------------
+function base32(s) {
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '', out = [];
+  for (const c of s.toUpperCase().replace(/[^A-Z2-7]/g, '')) bits += A.indexOf(c).toString(2).padStart(5, '0');
+  for (let i = 0; i + 8 <= bits.length; i += 8) out.push(parseInt(bits.slice(i, i + 8), 2));
+  return Buffer.from(out);
+}
+function totp(secret, t = Date.now()) {
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(Math.floor(t / 30000)));
+  const h = createHmac('sha1', base32(secret)).update(msg).digest();
+  const o = h[h.length - 1] & 15;
+  return String(((h.readUInt32BE(o) & 0x7fffffff) % 1e6)).padStart(6, '0');
+}
+async function untis(acc, method, params = {}) {
+  const now = Date.now();
+  const auth = { clientTime: now, user: acc.user, otp: totp(acc.secret, now) };
+  const url = `https://${acc.server}/WebUntis/jsonrpc_intern.do?m=${method}&school=${encodeURIComponent(acc.school)}&v=i2.2`;
+  const r = await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'hs-' + now, method, params: [{ ...params, auth }], jsonrpc: '2.0' }),
+    signal: AbortSignal.timeout(30000),
+  });
+  const j = await r.json().catch(() => null);
+  if (!j) throw new Error(`WebUntis antwortet nicht (${r.status})`);
+  if (j.error) throw new Error('WebUntis: ' + (j.error.message || JSON.stringify(j.error)));
+  return j.result;
+}
+
+let me = null;          // { id, type, name, masterData }
+async function whoAmI(acc, force) {
+  if (me && !force && Date.now() - me.at < 6 * 3600e3) return me;
+  const r = await untis(acc, 'getUserData2017', {});
+  const u = r.userData || {};
+  me = { id: u.elemId, type: u.elemType || 'STUDENT', name: u.displayName || acc.user, school: u.schoolName || acc.school, master: r.masterData || {}, at: Date.now() };
+  return me;
+}
+
+// Stundenplan eines Zeitraums, Stammdaten (Fächer mit Farben, Lehrkräfte, Räume, Zeitraster) gleich mit
+const planCache = new Map();   // "von|bis" → { at, data }
+async function plan(acc, von, bis, maxAgeMs = 10 * 60e3) {
+  const key = von + '|' + bis, c = planCache.get(key);
+  if (c && Date.now() - c.at < maxAgeMs) return c.data;
+  const u = await whoAmI(acc);
+  const r = await untis(acc, 'getTimetable2017', {
+    id: u.id, type: u.type, startDate: von, endDate: bis,
+    masterDataTimestamp: 0, timetableTimestamp: 0, timetableTimestamps: [],
+  });
+  const md = r.masterData || u.master || {};
+  const data = {
+    name: u.name, schule: u.school,
+    perioden: (r.timetable && r.timetable.periods) || [],
+    faecher: md.subjects || [], lehrer: md.teachers || [], raeume: md.rooms || [], klassen: md.klassen || [],
+    zeitraster: md.timeGrid || null, absenzgruende: md.absenceReasons || [], entschuldigung: md.excuseStatuses || [],
+    abgerufen: Date.now(),
+  };
+  planCache.set(key, { at: Date.now(), data });
+  if (planCache.size > 30) planCache.delete(planCache.keys().next().value);
+  return data;
+}
+async function fehlzeiten(acc, von, bis) {
+  const r = await untis(acc, 'getStudentAbsences2017', { startDate: von, endDate: bis, includeExcused: true, includeUnExcused: true });
+  return { abwesenheiten: (r && r.absences) || [], roh: r };
+}
+
+// ---------------- Hausaufgaben ----------------
+const dayOf = (s) => String(s || '').slice(0, 10);
+const isCancelled = (p) => (p.is || []).some((x) => /CANCEL/i.test(x));
+function subjectIds(p) { return (p.elements || []).filter((e) => e.type === 'SUBJECT').map((e) => e.id); }
+// nächste stattfindende Stunde des Fachs nach dem Tag „ab“ (Ausfälle zählen nicht)
+async function nextLesson(acc, fachId, ab) {
+  const start = addDays(new Date(ab + 'T12:00'), 1);
+  for (let w = 0; w < 6; w++) {
+    const von = monday(addDays(start, w * 7)), bis = addDays(von, 6);
+    const d = await plan(acc, ymd(von), ymd(bis), 60 * 60e3);
+    const hits = d.perioden.filter((p) => subjectIds(p).includes(fachId) && !isCancelled(p) && dayOf(p.startDateTime) >= ymd(start))
+      .sort((a, b) => String(a.startDateTime).localeCompare(String(b.startDateTime)));
+    if (hits.length) return { tag: dayOf(hits[0].startDateTime), zeit: String(hits[0].startDateTime).slice(11, 16) };
+  }
+  return null;
+}
+async function refreshDue(list, acc) {
+  let changed = false;
+  for (const h of list) {
+    if (h.erledigt || h.geloescht || h.festesDatum || !h.fachId || !acc) continue;
+    try {
+      const n = await nextLesson(acc, h.fachId, ymd(new Date(h.erstellt || Date.now())));
+      if (n && (n.tag !== h.faellig || n.zeit !== h.zeit)) {
+        if (h.faellig && n.tag !== h.faellig) h.erinnert = false;   // verschoben (z. B. Ausfall): neu erinnern
+        h.faellig = n.tag; h.zeit = n.zeit; changed = true;
+      }
+    } catch (e) { console.warn('Fälligkeit', e.message); }
+  }
+  return changed;
+}
+
+// ---------------- Web Push (RFC 8291 / 8292) ----------------
+const b64u = (b) => Buffer.from(b).toString('base64url');
+let vapid = null;
+async function vapidKeys() {
+  if (vapid) return vapid;
+  let v = await load('vapid.json', null);
+  if (!v) {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    v = { priv: privateKey.export({ format: 'pem', type: 'pkcs8' }), pub: b64u(publicKey.export({ format: 'der', type: 'spki' }).subarray(-65)) };
+    await save('vapid.json', v);
+  }
+  vapid = { ...v, key: createPrivateKey(v.priv) };
+  return vapid;
+}
+function vapidJwt(endpoint, v) {
+  const aud = new URL(endpoint).origin;
+  const head = b64u(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
+  const body = b64u(JSON.stringify({ aud, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: 'https://felixvorgrimler-tech.github.io/handschrift/' }));
+  const sig = cSign('sha256', Buffer.from(head + '.' + body), { key: v.key, dsaEncoding: 'ieee-p1363' });
+  return head + '.' + body + '.' + b64u(sig);
+}
+function encrypt(sub, payload) {
+  const uaPub = Buffer.from(sub.keys.p256dh, 'base64url'), authSecret = Buffer.from(sub.keys.auth, 'base64url');
+  const ecdh = createECDH('prime256v1'); ecdh.generateKeys();
+  const asPub = ecdh.getPublicKey(), shared = ecdh.computeSecret(uaPub);
+  const ikm = Buffer.from(hkdfSync('sha256', shared, authSecret, Buffer.concat([Buffer.from('WebPush: info\0'), uaPub, asPub]), 32));
+  const salt = randomBytes(16);
+  const cek = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+  const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+  const c = createCipheriv('aes-128-gcm', cek, nonce);
+  const ct = Buffer.concat([c.update(Buffer.concat([Buffer.from(payload), Buffer.from([2])])), c.final(), c.getAuthTag()]);
+  const head = Buffer.alloc(21); salt.copy(head, 0); head.writeUInt32BE(4096, 16); head[20] = 65;
+  return Buffer.concat([head, asPub, ct]);
+}
+async function pushAll(msg) {
+  const subs = await load('push.json', []);
+  const v = await vapidKeys();
+  let ok = 0; const keep = [];
+  for (const s of subs) {
+    try {
+      const r = await fetch(s.sub.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high',
+          Authorization: `vapid t=${vapidJwt(s.sub.endpoint, v)}, k=${v.pub}` },
+        body: encrypt(s.sub, JSON.stringify(msg)), signal: AbortSignal.timeout(20000),
+      });
+      if (r.status === 404 || r.status === 410) { console.log('Push-Abo abgelaufen:', s.geraet); continue; }
+      if (!r.ok) console.warn('Push', s.geraet, r.status, (await r.text()).slice(0, 200)); else ok++;
+    } catch (e) { console.warn('Push', s.geraet, e.message); }
+    keep.push(s);
+  }
+  if (keep.length !== subs.length) await save('push.json', keep);
+  return { gesendet: ok, geraete: keep.length };
+}
+
+// ---------------- Erinnerungen: am Vortag ab 16 Uhr ----------------
+const REMIND_HOUR = 16;
+async function tick() {
+  const acc = await load('untis.json', null);
+  const list = await load('hausaufgaben.json', []);
+  let changed = await refreshDue(list, acc).catch(() => false);
+  const now = new Date(), today = ymd(now), tomorrow = ymd(addDays(now, 1));
+  const due = list.filter((h) => !h.erledigt && !h.geloescht && !h.erinnert && h.faellig
+    && (h.faellig === tomorrow ? now.getHours() >= REMIND_HOUR : h.faellig === today));
+  for (const h of due) {
+    const wann = h.faellig === today ? 'heute' : 'morgen';
+    const r = await pushAll({ title: `Hausaufgabe ${h.fach || ''} bis ${wann}`.replace('  ', ' '), body: h.text || '(ohne Text)', tag: 'ha-' + h.id, url: './#hausaufgaben' });
+    if (r.gesendet) { h.erinnert = true; changed = true; }
+  }
+  if (changed) await save('hausaufgaben.json', list);
+}
+
+// ---------------- HTTP ----------------
+const DAY_RX = /^\d{4}-\d{2}-\d{2}$/;
+export async function route(req, url, readBody) {
+  const p = url.pathname, q = url.searchParams;
+  if (!p.startsWith('/schule/') && !p.startsWith('/push/')) return null;
+  const acc = await load('untis.json', null);
+  if (p === '/schule/status' && req.method === 'GET') {
+    if (!acc) return { untis: false };
+    try { const u = await whoAmI(acc); return { untis: true, name: u.name, schule: u.school }; }
+    catch (e) { return { untis: true, fehler: e.message }; }
+  }
+  if (p === '/schule/untis' && req.method === 'POST') {
+    const b = await readBody();
+    if (b.loeschen) { await save('untis.json', null); me = null; planCache.clear(); return { ok: true }; }
+    const user = String(b.user || '').trim(), secret = String(b.secret || '').replace(/\s+/g, '').toUpperCase();
+    if (!user || !/^[A-Z2-7]{8,}$/.test(secret)) return { code: 400, error: 'Benutzername oder Schlüssel fehlt (Schlüssel: Buchstaben A–Z und Ziffern 2–7)' };
+    const a = { server: b.server || 'ludwig-marum-gymnasium.webuntis.com', school: b.school || 'ludwig-marum-gymnasium', user, secret };
+    try { const u = await whoAmI(a, true); await save('untis.json', a); planCache.clear(); return { ok: true, name: u.name, schule: u.school }; }
+    catch (e) { me = null; return { code: 400, error: 'Anmeldung bei WebUntis fehlgeschlagen: ' + e.message }; }
+  }
+  if (p === '/schule/plan' && req.method === 'GET') {
+    if (!acc) return { code: 409, error: 'WebUntis ist noch nicht verbunden' };
+    const von = q.get('von'), bis = q.get('bis');
+    if (!DAY_RX.test(von) || !DAY_RX.test(bis)) return { code: 400, error: 'von/bis fehlen' };
+    return await plan(acc, von, bis, q.get('frisch') ? 0 : 5 * 60e3);
+  }
+  if (p === '/schule/fehlzeiten' && req.method === 'GET') {
+    if (!acc) return { code: 409, error: 'WebUntis ist noch nicht verbunden' };
+    const von = q.get('von'), bis = q.get('bis');
+    if (!DAY_RX.test(von) || !DAY_RX.test(bis)) return { code: 400, error: 'von/bis fehlen' };
+    return await fehlzeiten(acc, von, bis);
+  }
+  if (p === '/schule/hausaufgaben' && req.method === 'GET') {
+    return { liste: (await load('hausaufgaben.json', [])).filter((h) => !h.geloescht) };
+  }
+  if (p === '/schule/hausaufgabe' && req.method === 'POST') {
+    const b = await readBody();
+    if (!b.id) return { code: 400, error: 'id fehlt' };
+    const list = await load('hausaufgaben.json', []);
+    let h = list.find((x) => x.id === b.id);
+    if (!h) { h = { id: String(b.id), erstellt: b.erstellt || Date.now() }; list.push(h); }
+    for (const k of ['text', 'fach', 'fachId', 'notiz', 'seite', 'erledigt', 'geloescht']) if (k in b) h[k] = b[k];
+    if ('faellig' in b) { h.faellig = b.faellig || null; h.festesDatum = !!b.faellig; h.erinnert = false; }
+    if (!h.festesDatum && !h.erledigt) await refreshDue([h], acc);
+    h.geaendert = Date.now();
+    // erledigte/gelöschte nach 60 Tagen vergessen
+    const keep = list.filter((x) => !((x.erledigt || x.geloescht) && Date.now() - (x.geaendert || 0) > 60 * 86400e3));
+    await save('hausaufgaben.json', keep);
+    return { ok: true, hausaufgabe: h };
+  }
+  if (p === '/push/schluessel' && req.method === 'GET') return { key: (await vapidKeys()).pub };
+  if (p === '/push/abo' && req.method === 'POST') {
+    const b = await readBody();
+    if (!b.sub || !b.sub.endpoint || !b.sub.keys) return { code: 400, error: 'Abo fehlt' };
+    const subs = (await load('push.json', [])).filter((s) => s.sub.endpoint !== b.sub.endpoint);
+    subs.push({ sub: b.sub, geraet: String(b.geraet || 'Gerät').slice(0, 60), seit: Date.now() });
+    await save('push.json', subs);
+    return { ok: true, geraete: subs.map((s) => s.geraet) };
+  }
+  if (p === '/push/kopplung' && req.method === 'POST') {   // Code fürs Handy (10 Minuten gültig)
+    pairing = { code: String(100000 + Math.floor(Math.random() * 900000)), until: Date.now() + 10 * 60e3, tries: 0 };
+    return { code: pairing.code, gueltigBis: pairing.until };
+  }
+  if (p === '/push/geraet-loeschen' && req.method === 'POST') {
+    const b = await readBody();
+    const subs = (await load('push.json', [])).filter((s) => s.sub.endpoint !== b.endpoint);
+    await save('push.json', subs);
+    return { ok: true };
+  }
+  if (p === '/push/geraete' && req.method === 'GET') return { geraete: (await load('push.json', [])).map((s) => ({ geraet: s.geraet, seit: s.seit })) };
+  if (p === '/push/test' && req.method === 'POST') return await pushAll({ title: 'Handschrift', body: 'Test: Erinnerungen kommen an ✔', tag: 'test', url: './' });
+  return { code: 404, error: 'Unbekannt' };
+}
+
+// Kopplung ohne Schlüssel: das Handy schickt den 6-stelligen Code vom Tablet und bekommt dafür den Schlüssel
+let pairing = null, KEY = '';
+export async function pair(body) {
+  if (!pairing || Date.now() > pairing.until) return { code: 400, error: 'Kein gültiger Code (am Tablet neu erzeugen)' };
+  if (++pairing.tries > 5) { pairing = null; return { code: 429, error: 'Zu viele Versuche, am Tablet neuen Code erzeugen' }; }
+  if (String(body.code || '').trim() !== pairing.code) return { code: 400, error: 'Code falsch' };
+  pairing = null;
+  return { key: KEY };
+}
+
+export function start(confDir, key) {
+  CONF = confDir; KEY = key;
+  vapidKeys().catch((e) => console.error('VAPID', e));
+  const run = () => tick().catch((e) => console.warn('Erinnerungen', e.message));
+  setTimeout(run, 20000);
+  setInterval(run, 10 * 60e3);
+}

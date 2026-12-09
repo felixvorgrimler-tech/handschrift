@@ -1,7 +1,7 @@
 // Offline-Cache: App-Dateien und Modell einmal laden, danach ohne Internet nutzbar.
-const CACHE = 'handschrift-v60';
+const CACHE = 'handschrift-v61';
 const FILES = [
-  './', 'index.html', 'styles.css', 'app.js', 'engine.js', 'ink.js', 'glyphs.js', 'textprep.js', 'skelett.json', 'kern.wasm', 'ocr.js', 'notewise.js', 'backup.js', 'fill.js', 'icon.svg', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'app.js', 'engine.js', 'ink.js', 'glyphs.js', 'textprep.js', 'skelett.json', 'kern.wasm', 'ocr.js', 'notewise.js', 'backup.js', 'fill.js', 'schule.js', 'icon.svg', 'manifest.webmanifest',
   'model/meta.json', 'model/weights.bin', 'model/presets.json',
 ];
 
@@ -44,4 +44,23 @@ self.addEventListener('fetch', (e) => {
       return own ? isolate(r) : r;
     }).catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => (own ? isolate(r) : r)))
   );
+});
+
+// Erinnerungen vom Heimserver (Hausaufgaben): als Benachrichtigung zeigen, Antippen öffnet die Liste
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data && e.data.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Handschrift', {
+    body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, icon: 'icon.svg', badge: 'icon.svg', data: { url: d.url || './' },
+  }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = new URL((e.notification.data && e.notification.data.url) || './', self.registration.scope).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    for (const c of list) {
+      if (c.url.startsWith(self.registration.scope) && 'focus' in c) { c.postMessage({ open: url.includes('#hausaufgaben') ? 'hausaufgaben' : '' }); return c.focus(); }
+    }
+    return self.clients.openWindow(url);
+  }));
 });

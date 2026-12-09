@@ -14,6 +14,7 @@ import { mkdtemp, writeFile, rm, readFile, mkdir } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import * as Schule from './schule.mjs';
 
 const PORT = +(process.env.BRUECKE_PORT || 8787);
 const CLAUDE = process.env.CLAUDE_BIN || 'claude';
@@ -33,6 +34,7 @@ async function secret() {
   return s;
 }
 const KEY = await secret();
+Schule.start(CONF, KEY);
 
 const FILL_SCHEMA = {
   type: 'object',
@@ -126,8 +128,26 @@ const server = http.createServer(async (req, res) => {
   }
   const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+  if (req.method === 'POST' && req.url === '/koppeln') {   // Handy koppeln mit Code vom Tablet (ohne Schlüssel)
+    let b = ''; for await (const c of req) { b += c; if (b.length > 1000) return send(413, { error: 'Zu groß' }); }
+    let d = {}; try { d = JSON.parse(b || '{}'); } catch {}
+    const out = await Schule.pair(d);
+    const { code, ...rest } = out;
+    return send(code || 200, code ? rest : out);
+  }
   if (!okKey(req.headers.authorization)) return send(401, { error: 'Falscher Schlüssel' });
-  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true });
+  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true, schule: true });
+  // Stundenplan, Hausaufgaben, Push (schule.mjs)
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname.startsWith('/schule/') || url.pathname.startsWith('/push/')) {
+    const readBody = async () => { let b = ''; for await (const c of req) { b += c; if (b.length > 1e6) throw new Error('Zu groß'); } return b ? JSON.parse(b) : {}; };
+    try {
+      const out = await Schule.route(req, url, readBody);
+      if (!out) return send(404, { error: 'Unbekannt' });
+      const { code, ...rest } = out;
+      return send(code || (out.error ? 400 : 200), code ? rest : out);
+    } catch (e) { console.error(new Date().toISOString(), url.pathname, e.message); return send(502, { error: e.message }); }
+  }
   if (req.method !== 'POST' || req.url !== '/frage') return send(404, { error: 'Unbekannt' });
   let body = '';
   for await (const c of req) { body += c; if (body.length > 25e6) return send(413, { error: 'Zu groß' }); }

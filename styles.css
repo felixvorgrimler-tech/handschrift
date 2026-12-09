@@ -546,3 +546,76 @@ body.zoomwin #stage { bottom: max(36vh, 180px); }
 #zoomWin .zw-bar .grow { flex: 1; }
 #zoomCanvas { flex: 1; display: block; width: 100%; min-height: 0; touch-action: none; }
 #aiBox label.check { color: #aeb2ba; font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
+
+/* ---------- Schule: Stundenplan (Untis-Optik), Hausaufgaben, Abwesenheiten ---------- */
+.school-box { width: min(1200px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
+.school-box .modal-head { display: flex; gap: 10px; align-items: center; }
+.school-box .modal-head .seg { flex: 1; margin-bottom: 0; max-width: 520px; }
+#schoolBody { overflow: auto; flex: 1; margin-top: 12px; }
+.sp-head { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+.sp-title { margin: 0 8px; }
+.sp-state { flex: 1; }
+.sp-grid { display: grid; grid-template-columns: 64px repeat(5, minmax(110px, 1fr)); gap: 0 4px; min-width: 640px; }
+.sp-dayhead { height: 30px; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 14px; color: #444; }
+.sp-col.today .sp-dayhead { color: #fff; background: #f49f25; border-radius: 8px 8px 0 0; }
+.sp-col.today .sp-cells { background: rgba(244,159,37,.07); }
+.sp-cells { position: relative; height: var(--h); }
+.sp-unit { position: absolute; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px; color: #777; border-top: 1px solid #e3e5e8; line-height: 1.25; }
+.sp-unit b { font-size: 13px; color: #333; }
+.sp-line { position: absolute; left: 0; right: 0; border-top: 1px solid #eceef1; }
+.sp-card { position: absolute; box-sizing: border-box; background: var(--c); border-radius: 4px; padding: 3px 5px; overflow: hidden; cursor: pointer;
+  font-size: 12px; line-height: 1.25; color: #222; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+.sp-subj { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-info { font-size: 11px; color: #333; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
+.sp-card s { opacity: .6; }
+.sp-card em.chg, .sp-card .chg { font-style: normal; color: #b45a00; font-weight: 700; }
+.sp-card.subst { box-shadow: inset 0 0 0 2px #e38a1c; }
+.sp-card.cancel { background: repeating-linear-gradient(135deg, #f7f7f7 0 6px, #ececec 6px 12px); color: #8a8a8a; box-shadow: inset 0 0 0 2px #d9534f; }
+.sp-card.cancel .sp-subj, .sp-card.cancel .sp-meta { text-decoration: line-through; }
+.sp-card.exam { box-shadow: inset 0 0 0 2px #c0392b; }
+.sp-card.event { box-shadow: inset 0 0 0 2px #5b7fbf; }
+.sp-tag { display: inline-block; font-size: 10px; font-weight: 700; color: #fff; background: #d9534f; border-radius: 3px; padding: 0 4px; margin-top: 1px; }
+.sp-card.exam .sp-tag { background: #c0392b; }
+.sp-legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
+.sp-legend .lg { padding: 1px 6px; border-radius: 3px; }
+.sp-legend .lg.cancel { box-shadow: inset 0 0 0 2px #d9534f; }
+.sp-legend .lg.subst { box-shadow: inset 0 0 0 2px #e38a1c; }
+.sp-legend .lg.exam { box-shadow: inset 0 0 0 2px #c0392b; }
+.sp-detail td { padding: 3px 12px 3px 0; vertical-align: top; }
+.sp-detail td:first-child { color: #777; }
+.sp-note { background: #fff8e6; border-left: 3px solid #f0b429; padding: 6px 10px; border-radius: 4px; }
+.red { color: #c0392b; } .orange { color: #c06a00; }
+#schoolSheet { position: fixed; inset: 0; z-index: 400; background: rgba(0,0,0,.3); display: flex; align-items: center; justify-content: center; padding: 16px; }
+#schoolSheet[hidden] { display: none; }
+.ss-box { position: relative; background: var(--ui, #fff); border-radius: 14px; padding: 16px 18px; width: min(480px, 100%); max-height: calc(100vh - 32px); overflow: auto; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+.ss-box h3 { margin: 0 30px 8px 0; }
+.ss-box label { display: block; margin: 10px 0; }
+.ss-box textarea, .ss-box select, .ss-box input[type=date] { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; border-radius: 8px; border: 1px solid var(--ui-border, #ccc); font: inherit; background: #fff; }
+.ss-close { position: absolute; right: 10px; top: 10px; border: none; background: none; font-size: 18px; cursor: pointer; }
+.ha-item { display: flex; gap: 10px; align-items: center; padding: 10px 6px; border-bottom: 1px solid #eceef1; }
+.ha-item.soon .ha-text > div:last-child { color: #c06a00; font-weight: 600; }
+.ha-item.done { opacity: .55; }
+.ha-item.done .ha-text { text-decoration: line-through; }
+.ha-check { width: 24px; height: 24px; flex: none; border-radius: 50%; border: 2px solid #9aa0a6; background: #fff; cursor: pointer; }
+.ha-check.on { background: #2e9d5b; border-color: #2e9d5b; }
+.ha-subj { flex: none; min-width: 44px; text-align: center; font-weight: 700; font-size: 13px; padding: 3px 6px; border-radius: 4px; background: var(--c); }
+.ha-text { flex: 1; min-width: 0; }
+.ha-text a { color: #2f6fd1; cursor: pointer; }
+.ha-done { margin-top: 12px; }
+.abs-item { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; padding: 8px 10px; margin: 6px 0; border-radius: 8px; border-left: 4px solid #2e9d5b; background: #f4faf6; }
+.abs-item.open { border-left-color: #d9534f; background: #fdf3f2; }
+.abs-item > div:first-child { flex: 1; }
+.abs-item .hint { flex-basis: 100%; order: 3; }
+.abs-state { font-size: 13px; font-weight: 600; }
+.abs-item.open .abs-state { color: #c0392b; }
+.abs-item.ok .abs-state { color: #2e7d4f; }
+.pair-code { font-size: 22px; letter-spacing: 3px; }
+#schoolBody { background: #fff; color: #222; border-radius: 10px; padding: 10px; }
+#schoolBody .hint { color: #666; }
+#schoolBody .btn { background: #f1f3f5; color: #222; border-color: #d5d9de; }
+#schoolBody .btn.primary { background: #f49f25; color: #fff; border-color: #f49f25; }
+.ss-box { color: #222; background: #fff; }
+.ss-box .btn { background: #f1f3f5; color: #222; border: 1px solid #d5d9de; }
+.ss-box .btn.primary { background: #f49f25; color: #fff; border-color: #f49f25; }
+.ss-box .btn.danger { color: #c0392b; }

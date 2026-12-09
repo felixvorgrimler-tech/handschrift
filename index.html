@@ -258,6 +258,7 @@
 <!-- Menü an der Lasso-Auswahl -->
 <div id="selMenu" hidden>
   <button data-act="hand" class="accent" hidden>✍ In Handschrift</button>
+  <button data-act="homework" title="Als Hausaufgabe eintragen">📚 Hausaufgabe</button>
   <button data-act="retext" class="accent" hidden title="Geschriebenen Text durch neuen ersetzen (in deiner Handschrift)">✎ Text ändern</button>
   <button data-act="cut">Ausschneiden</button>
   <button data-act="copy">Kopieren</button>
@@ -380,6 +381,17 @@
   </div>
 </div>
 
+<!-- Schule: Stundenplan, Hausaufgaben, Abwesenheiten -->
+<div id="schoolModal" class="modal" hidden>
+  <div class="modal-box school-box">
+    <div class="modal-head">
+      <div id="schoolTabs" class="seg"><button data-t="plan">Stundenplan</button><button data-t="ha">Hausaufgaben</button><button data-t="abs">Abwesenheiten</button></div>
+      <button id="schoolClose" class="btn">Fertig</button>
+    </div>
+    <div id="schoolBody"></div>
+  </div>
+</div>
+
 <!-- Export -->
 <div id="exportModal" class="dmodal" hidden>
   <div class="dbox">
@@ -463,6 +475,28 @@
         abgerechnet, nicht über ein Claude-Abo). Er wird nur auf diesem Gerät gespeichert und nur an api.anthropic.com geschickt.</p>
       <input id="setClaudeKey" type="password" autocomplete="off" placeholder="sk-ant-…">
     </div>
+    <div class="model-box" id="schoolSettings">
+      <b>Schule: Stundenplan und Hausaufgaben</b>
+      <p class="hint small">Läuft über den Heimserver. WebUntis-Zugang: in der Untis-App bzw. auf webuntis.com unter
+        Profil → Freigaben → „Zugriff über Untis Mobile“ → Anzeigen. Dort stehen Benutzer und Schlüssel. Dein Passwort wird nicht gebraucht.</p>
+      <p id="untisInfo" class="hint small"></p>
+      <div id="untisForm">
+        <input id="untisUser" type="text" autocomplete="off" placeholder="Benutzername (aus der Freigabe)">
+        <input id="untisSecret" type="password" autocomplete="off" placeholder="Schlüssel (aus der Freigabe)">
+        <div class="row"><button id="untisConnect" class="btn primary">Mit WebUntis verbinden</button></div>
+      </div>
+      <div class="row"><button id="untisDisconnect" class="btn" hidden>WebUntis trennen</button></div>
+      <p id="pushInfo" class="hint small"></p>
+      <div class="row">
+        <button id="pushEnable" class="btn">Erinnerungen auf diesem Gerät</button>
+        <button id="pushTest" class="btn">Test-Nachricht</button>
+      </div>
+      <div class="row">
+        <button id="pairMake" class="btn">Handy koppeln (Code anzeigen)</button>
+        <button id="pairJoin" class="btn">Mit Tablet koppeln</button>
+      </div>
+      <p id="pairInfo" class="hint small"></p>
+    </div>
     <div class="model-box">
       <b>Sicherung in Google Drive</b>
       <p class="hint small">Sichert alle Notizen in den Ordner „Handschrift-Backup“ in deinem Google Drive. Die App sieht dort nur ihre eigenen Dateien.</p>
@@ -498,6 +532,7 @@
 <script src="notewise.js"></script>
 <script src="backup.js"></script>
 <script src="fill.js"></script>
+<script src="schule.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
