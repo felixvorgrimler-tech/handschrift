@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09p';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09q';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -4668,6 +4668,25 @@
     }
     if (added) { await Store.set('haErkannt', [...seen].slice(-500)); showStatus(`Hausaufgabe in „${n.title}“ erkannt und eingetragen`, 4000); }
   }
+  // Klausurenplan: wird in einer Notiz mit „Klausur“ im Titel/Ordner mit dem Textmarker markiert, liest die App
+  // die Seite 15 s nach dem letzten Strich ein und trägt die markierten Klausuren in den Kalender ein
+  let examTimer = null, examPage = -1;
+  function examMarkerStroke(s) {
+    if (state.tool !== 'marker' && !(s && s.alpha)) return;
+    const n = currentNote();
+    if (!n || !/klausur|arbeit|prüfung|test/i.test([n.title, ...folderPath(n.folder).map((f) => f.name)].join(' '))) return;
+    const b = s.bounds || Ink.strokeBounds(s);
+    examPage = Math.max(0, pageOf((b.y0 + b.y1) / 2));
+    clearTimeout(examTimer);
+    showStatus('Klausurenplan: Markierung erkannt – wird gleich eingelesen …', 2500);
+    examTimer = setTimeout(async () => {
+      const cur = currentNote();
+      if (!cur || cur.id !== n.id) return;
+      const p = examPage, x0 = pX(p), y0 = pTop(p), x1 = pX(p) + pW(p), y1 = pTop(p) + pH(p);
+      const area = await lassoImage([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+      if (area) Schule.recognizeExams({ image: area.jpeg, noteId: n.id, page: p, auto: true, words: [n.title, ...folderPath(n.folder).map((f) => f.name)] });
+    }, 15000);
+  }
   async function indexHandwriting(maxMin = 50) {
     if (indexing || !Backup.hasToken || !Backup.hasToken()) return;
     indexing = true;
@@ -4897,7 +4916,7 @@
       onSelectionMenu: (at) => selectionMenu(at),
       onLassoTap: (p, client) => lassoTap(p, client),
       onAiLasso: (poly, client) => aiLassoDone(poly, client),
-      onStroke: (s) => pushAction({ type: 'add', strokes: [s] }),
+      onStroke: (s) => { pushAction({ type: 'add', strokes: [s] }); examMarkerStroke(s); },
       onPenButton: (code) => penButton(code),
       onPullPage: () => addPage(),
       fitText: (it) => fitTextItem(it),
@@ -5091,6 +5110,12 @@
     $('claudeNew').onclick = () => { claudeHistory = []; $('claudeMsgs').innerHTML = ''; };
     $('claudeSend').onclick = askClaude;
     $('aiGo').onclick = aiSend;
+    $('aiExams').onclick = () => {
+      $('aiBox').hidden = true;
+      const n = currentNote(), a = aiArea;
+      if (!a) return;
+      Schule.recognizeExams({ image: a.jpeg, noteId: n.id, page: Math.max(0, pageOf(a.y0)), words: [n.title, ...folderPath(n.folder).map((f) => f.name)] });
+    };
     $('aiCancel').onclick = () => { $('aiBox').hidden = true; };
     $('aiInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); aiSend(); } });
     $('claudeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askClaude(); } });
@@ -5109,6 +5134,9 @@
       bridge: bridgeConf, fetchB: bridgeFetch, store: Store, status: showStatus,
       setBridge: async (b) => { await Store.set('bridge', b); },
       onChange: () => { if (page && state.noteId) page.render(); },
+      askBridge: async (payload) => { const b = await bridgeConf(); if (!b) throw new Error('Für das Einlesen des Klausurenplans bitte den Heimserver eintragen (Einstellungen → Claude fragen).'); return bridgeAsk(b, payload); },
+      calendar: (m, p, b) => Backup.calendar(m, p, b),
+      hasGoogle: () => Backup.hasClient(),
       openAt: async (id, p) => { await openNote(id); goToPage(p || 0); },
     });
     $('bridgeTest').onclick = async () => {
@@ -5257,7 +5285,7 @@
     $('setLine').onchange = () => { state.settings.lineSpacing = +$('setLine').value; saveSettings(); };
     $('setFinger').onchange = () => { state.settings.finger = $('setFinger').checked; saveSettings(); };
     // Sicherung in Google Drive
-    Backup.init({ status: showStatus, flush: async () => { if (state.noteId && saveTimer) await saveNow(); }, idle: () => !state.noteId, done: () => { renderBackupInfo(); if (typeof renderLibrary === 'function') renderLibrary(); indexHandwriting(); } }).then(renderBackupInfo);
+    Backup.init({ kalender: () => Schule.syncCalendar(true), status: showStatus, flush: async () => { if (state.noteId && saveTimer) await saveNow(); }, idle: () => !state.noteId, done: () => { renderBackupInfo(); if (typeof renderLibrary === 'function') renderLibrary(); indexHandwriting(); } }).then(renderBackupInfo);
     $('bkNow').onclick = async () => {
       try { await Backup.run(true); } catch (e) { console.error(e); showStatus('Sicherung fehlgeschlagen: ' + e.message, 6000); }
       renderBackupInfo();

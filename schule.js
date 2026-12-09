@@ -144,12 +144,14 @@
     if (tab === 'plan') showWeek(week);
     if (tab === 'ha') loadHomework().then(render);
     if (tab === 'abs') loadAbsences();
+    if (tab === 'kal') { loadHomework(); loadExams().then(() => { if (tab === 'kal') render(); }); }
   }
   function render() {
     document.querySelectorAll('#schoolTabs [data-t]').forEach((b) => b.classList.toggle('on', b.dataset.t === tab));
     $('schoolBody').innerHTML = '';
     if (tab === 'plan') renderPlan();
     else if (tab === 'ha') renderHomework();
+    else if (tab === 'kal') renderCalendar();
     else renderAbsences();
   }
   async function showWeek(mon, fresh) {
@@ -212,6 +214,12 @@
     const days = [0, 1, 2, 3, 4].map((i) => ymd(addDays(week, i)));
     const per = d.perioden.map((p) => periodInfo(p, d)).filter((x) => days.includes(x.day));
     assignHomework(per);
+    assignExams(per);
+    // Vertretungen färbt Untis rot – hier wie normale Stunden, mit eigenem Zeichen „Vertretung“ (kein Entfall, keine Prüfung)
+    const cnt = new Map();
+    for (const x of per) if (!x.cancelled && !x.subst && !x.exam && x.color) cnt.set(x.color, (cnt.get(x.color) || 0) + 1);
+    const regColor = [...cnt.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0])[0] || '';
+    for (const x of per) if (x.subst && !x.cancelled && !x.exam) x.color = (x.fach && x.fach.backColor) || regColor || x.color;
     const t0 = toMin(rows[0].from), t1 = Math.max(...rows.map((r) => toMin(r.to)), ...per.map((x) => toMin(x.to)));
     const PX = 1.25;   // Pixel je Minute
     const grid = document.createElement('div');
@@ -224,6 +232,7 @@
     for (const day of days) {
       html += `<div class="sp-col${day === today ? ' today' : ''}"><div class="sp-dayhead">${fmtDay(day)}</div><div class="sp-cells">`;
       for (const r of rows) html += `<div class="sp-line" style="top:${(toMin(r.from) - t0) * PX}px"></div>`;
+      if (day === today) html += '<div class="sp-now" hidden></div>';
       // gleichzeitige Stunden nebeneinander
       const list = per.filter((x) => x.day === day).sort((a, b) => toMin(a.from) - toMin(b.from) || (a.cancelled - b.cancelled));
       const lanes = [];
@@ -238,24 +247,52 @@
         const hw = x.hw || [];
         const dot = !hw.length ? '' : hw.some((h) => !h.erledigt)
           ? '<span class="sp-dot open" title="Hausaufgabe noch offen"></span>' : '<span class="sp-dot done" title="Hausaufgabe erledigt"></span>';
-        const cls = ['sp-card', x.cancelled && 'cancel', x.exam && 'exam', x.subst && 'subst', x.additional && 'extra', x.event && 'event'].filter(Boolean).join(' ');
+        const cls = ['sp-card', x.cancelled && 'cancel', (x.exam || x.klausur) && 'exam', x.subst && !x.cancelled && 'subst', x.additional && 'extra', x.event && 'event'].filter(Boolean).join(' ');
+        const onlyRoom = x.roomChange && !x.teach.some((v) => v.old);
+        const tag = x.cancelled ? '<div class="sp-tag">Entfall</div>'
+          : x.klausur ? `<div class="sp-tag">${esc(x.klausur.art || 'Klausur')}</div>`
+          : x.exam ? '<div class="sp-tag">Prüfung</div>'
+          : x.subst ? `<div class="sp-tag subst">${onlyRoom ? 'Raumänderung' : 'Vertretung'}</div>`
+          : x.text.length ? `<div class="sp-info">${esc(x.text[0])}</div>` : '';
         const show = (arr, chg) => arr.map((v) => (v.old ? `<s>${esc(v.old)}</s> <em${chg ? ' class="chg"' : ''}>${esc(v.name)}</em>` : v.missing ? `<s>${esc(v.name)}</s>` : esc(v.name))).join(', ');
         html += `<div class="${cls}" data-i="${per.indexOf(x)}" style="top:${(toMin(x.from) - t0) * PX + 1}px;height:${Math.max(18, (toMin(x.to) - toMin(x.from)) * PX - 2)}px;left:${(x.lane / n) * 100}%;width:calc(${100 / n}% - 3px);--c:${esc(x.color || '#dfe6ee')}">
           ${dot}<div class="sp-subj">${show(x.subj)}</div>
           <div class="sp-meta">${show(x.teach, true)}${x.room.length ? ' · ' + show(x.room, true) : ''}</div>
-          ${x.cancelled ? '<div class="sp-tag">Entfall</div>' : x.exam ? '<div class="sp-tag">Prüfung</div>' : x.text.length ? `<div class="sp-info">${esc(x.text[0])}</div>` : ''}
+          ${tag}
         </div>`;
       }
       html += '</div></div>';
     }
     grid.innerHTML = html;
+    grid.dataset.t0 = t0; grid.dataset.t1 = t1; grid.dataset.px = PX;
+    placeNow(grid);
     grid.onclick = (e) => { const c = e.target.closest('.sp-card'); if (c) lessonSheet(per[+c.dataset.i]); };
     body.appendChild(grid);
     const legend = document.createElement('p');
     legend.className = 'hint small sp-legend';
-    legend.innerHTML = '<span class="lg cancel">Entfall</span> <span class="lg subst">Vertretung / Raumänderung</span> <span class="lg exam">Prüfung</span> <span><span class="sp-dot open"></span> Hausaufgabe offen</span> <span><span class="sp-dot done"></span> Hausaufgabe erledigt</span>';
+    legend.innerHTML = '<span class="lg cancel">Entfall</span> <span class="lg subst">Vertretung / Raumänderung</span> <span class="lg exam">Prüfung / Klausur</span> <span><span class="sp-nowlg"></span> jetzt</span> <span><span class="sp-dot open"></span> Hausaufgabe offen</span> <span><span class="sp-dot done"></span> Hausaufgabe erledigt</span>';
     body.appendChild(legend);
   }
+  // roter Pfeil mit Linie: aktuelle Uhrzeit am heutigen Tag (wie in Untis), läuft jede halbe Minute mit
+  function placeNow(grid) {
+    const el = grid && grid.querySelector('.sp-now');
+    if (!el) return;
+    const t0 = +grid.dataset.t0, t1 = +grid.dataset.t1, px = +grid.dataset.px, d = new Date(), m = d.getHours() * 60 + d.getMinutes();
+    el.hidden = m < t0 || m > t1;
+    el.style.top = ((m - t0) * px) + 'px';
+    el.title = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  setInterval(() => { if ($('schoolModal') && !$('schoolModal').hidden && tab === 'plan') placeNow(document.querySelector('#schoolBody .sp-grid')); }, 30000);
+  // Klausuren an die passenden Stunden hängen (gleiches Fach am Tag; mit Uhrzeit nur die Stunden in dieser Zeit)
+  function examMatches(k, x) {
+    if (k.geloescht || k.datum !== x.day) return false;
+    const names = x.subj.map((s) => s.name.toLowerCase());
+    const hit = (k.fachId && x.subj.some((s) => s.id === k.fachId)) || (k.kurs && names.includes(k.kurs.toLowerCase()));
+    if (!hit) return false;
+    if (k.von) { const a = toMin(k.von), b = k.bis ? toMin(k.bis) : a + 90; return toMin(x.from) < b && toMin(x.to) > a; }
+    return true;
+  }
+  function assignExams(per) { for (const x of per) x.klausur = exams.find((k) => examMatches(k, x)) || null; }
   // jede Hausaufgabe genau einer Stunde zuordnen: gleiche Uhrzeit, sonst die erste stattfindende Stunde des Fachs an dem Tag
   function assignHomework(per) {
     for (const x of per) x.hw = [];
@@ -378,6 +415,221 @@
     s.querySelector('#haText').oninput = autoDate;
     if (isNew) autoDate();
     setTimeout(() => s.querySelector('#haText').focus(), 50);
+  }
+
+  // ---------------- Klausuren ----------------
+  let exams = [], calMonth = (() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); })();
+  async function loadExams() {
+    exams = (await H.store.get('klausuren')) || [];
+    try {
+      const r = await api('/schule/klausuren');
+      const map = new Map(r.liste.map((k) => [k.id, k]));
+      for (const k of exams) if (k.offen) map.set(k.id, k);
+      exams = [...map.values()];
+      await H.store.set('klausuren', exams);
+    } catch (e) { /* offline */ }
+    return exams;
+  }
+  async function saveExam(k) {
+    k.offen = true;
+    if (!exams.includes(k)) exams.push(k);
+    await H.store.set('klausuren', exams);
+    try { const { offen, ...send } = k; const r = await post('/schule/klausur', send); Object.assign(k, r.klausur); delete k.offen; }
+    catch (e) { /* später */ }
+    await H.store.set('klausuren', exams);
+  }
+  const examSig = (k) => [k.datum, k.von, k.bis, k.fach, k.kurs, k.art, k.raum, k.notiz].join('|');
+  const examTitle = (k) => `${k.art || 'Klausur'} ${k.fach || k.kurs || ''}`.trim();
+  // Uhrzeit aus den Stunden („3-4“) oder aus dem Stundenplan des Tages (Stunden des Kurses)
+  async function examTime(k) {
+    if (k.von) return;
+    let d = null;
+    try { d = await loadPlan(monday(new Date(k.datum + 'T12:00'))); } catch (e) { d = planData; }
+    const rows = timeRows(d || {});
+    const m = /(\d{1,2})\s*(?:[-–.]+\s*(\d{1,2}))?/.exec(k.stunden || '');
+    if (m && rows.length) {
+      const a = rows[+m[1] - 1], b = rows[(+(m[2] || m[1])) - 1];
+      if (a && b) { k.von = a.from; k.bis = b.to; return; }
+    }
+    if (!d || !k.kurs) return;
+    const ls = (d.perioden || []).map((p) => periodInfo(p, d)).filter((x) => x.day === k.datum && x.subj.some((s) => s.name.toLowerCase() === k.kurs.toLowerCase()))
+      .sort((a, b) => toMin(a.from) - toMin(b.from));
+    if (ls.length) { k.von = ls[0].from; k.bis = ls[ls.length - 1].to; k.fachId = k.fachId || (ls[0].subj[0] && ls[0].subj[0].id); }
+  }
+  // eigene Kurse aus dem Stundenplan (Code, Fach, Lehrkraft) – damit Claude im Plan die richtigen findet
+  async function myCourses() {
+    let d = planData;
+    try { d = await loadPlan(monday(new Date())); } catch (e) { /* offline */ }
+    const m = new Map();
+    for (const p of (d && d.perioden) || []) {
+      const x = periodInfo(p, d);
+      for (const s of x.subj) if (!m.has(s.name)) m.set(s.name, { kurs: s.name, fach: s.full || '', lehrer: x.teach.map((t) => t.old || t.name).join(', ') });
+    }
+    return [...m.values()];
+  }
+  function schoolYearText() { const d = new Date(), y = d.getMonth() >= 7 ? d.getFullYear() : d.getFullYear() - 1; return `${y}/${String(y + 1).slice(2)} (August–Dezember = ${y}, Januar–Juli = ${y + 1})`; }
+
+  let recognizing = false;
+  async function recognizeExams({ image, noteId, page, words, auto }) {
+    if (recognizing) return;
+    recognizing = true;
+    H.status('Klausurenplan wird gelesen …', 60000);
+    try {
+      await loadExams();
+      await ensureSubjects();
+      const courses = await myCourses();
+      const prompt = `Das Bild ist ein Ausschnitt aus meinem Klausurenplan (Schule, Oberstufe). Heute ist ${ymd(new Date())}, Schuljahr ${schoolYearText()}.
+
+Welche Klausuren betreffen mich?
+1. Wenn Einträge mit Textmarker farbig markiert (hinterlegt) sind: NUR die markierten Einträge (markiert = true).
+2. Sonst: nur Einträge, die zu meinen Kursen passen (Kurs-Code, Fach oder Lehrkraft), Liste unten.
+3. Wenn nichts davon passt: gib eine leere Liste zurück und erkläre in „hinweis“ warum.
+
+Meine Kurse (Kurs-Code · Fach · Lehrkraft):
+${courses.map((c) => `- ${c.kurs} · ${c.fach || '?'} · ${c.lehrer || '?'}`).join('\n') || '(Stundenplan nicht verfügbar)'}
+
+Für jede Klausur: datum als JJJJ-MM-TT, fach (wie im Plan, ausgeschrieben wenn möglich), kurs (passender Kurs-Code aus meiner Liste, sonst leer), art (Klausur, Test, Arbeit, GFS, Nachschreibtermin …), stunden (z. B. "3-4", wenn angegeben), von/bis (HH:MM, nur wenn im Plan steht), raum, notiz (Sonstiges, kurz).`;
+      const r = await H.askBridge({ mode: 'klausuren', image, prompt });
+      const found = (r.klausuren || []).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k.datum || ''));
+      const added = [], same = [];
+      for (const f of found) {
+        const dup = exams.find((k) => !k.geloescht && k.datum === f.datum && ((f.kurs && k.kurs === f.kurs) || (k.fach || '').toLowerCase() === (f.fach || '').toLowerCase()));
+        if (dup) { same.push(dup); continue; }
+        const k = { id: 'kl-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), datum: f.datum, fach: f.fach || f.kurs || '', kurs: f.kurs || '',
+          art: f.art || 'Klausur', stunden: f.stunden || '', von: f.von || '', bis: f.bis || '', raum: f.raum || '', notiz: f.notiz || '',
+          notizId: noteId, seite: page, quelle: auto ? 'markiert' : 'plan' };
+        const s = subjects.find((x) => k.kurs && x.name.toLowerCase() === k.kurs.toLowerCase());
+        if (s) k.fachId = s.id;
+        await examTime(k);
+        await saveExam(k);
+        added.push(k);
+      }
+      H.status(added.length ? `${added.length} Klausur${added.length === 1 ? '' : 'en'} eingetragen` : 'Keine neuen Klausuren gefunden', 4000);
+      sheet(`<h3>Klausurenplan</h3>
+        ${added.length ? `<p>Neu eingetragen:</p>${added.map((k) => `<p class="kl-row"><b>${fmtDay(k.datum)}</b> ${k.von ? k.von + '–' + (k.bis || '') + ' · ' : ''}${esc(examTitle(k))}${k.kurs ? ' (' + esc(k.kurs) + ')' : ''}${k.raum ? ' · ' + esc(k.raum) : ''}</p>`).join('')}` : '<p>Keine neuen Klausuren.</p>'}
+        ${same.length ? `<p class="hint small">Schon im Kalender: ${same.map((k) => fmtDay(k.datum) + ' ' + esc(k.fach)).join(', ')}</p>` : ''}
+        ${r.hinweis ? `<p class="hint small">${esc(r.hinweis)}</p>` : ''}
+        <p class="hint small">Erinnerung im Google Kalender: 1 Woche, 2 Tage und 1 Tag vorher.</p>
+        <div class="row"><button class="btn" data-a="kal">Kalender öffnen</button><div class="spacer"></div><button class="btn primary" data-a="ok">OK</button></div>`,
+      (a, el, s) => { s.hidden = true; if (a === 'kal') open('kal'); });
+      changed();
+      if (added.length) syncCalendar(true);
+    } catch (e) { H.status('Klausurenplan: ' + e.message, 6000); }
+    finally { recognizing = false; }
+  }
+
+  // ---- Google Kalender: Klausuren mit Erinnerungen 1 Woche, 2 Tage, 1 Tag vorher ----
+  function gEvent(k) {
+    const timed = !!k.von;
+    const rem = [7, 2, 1].map((d) => ({ method: 'popup', minutes: timed ? d * 1440 : d * 1440 - 540 }));   // ganztägig: am Vortag 9 Uhr usw.
+    const ev = {
+      summary: examTitle(k) + (k.kurs && k.kurs !== k.fach ? ` (${k.kurs})` : ''),
+      location: k.raum || undefined,
+      description: [k.stunden && `${k.stunden}. Stunde`, k.notiz, 'Eingetragen von der Handschrift-App'].filter(Boolean).join('\n'),
+      colorId: '11',
+      reminders: { useDefault: false, overrides: rem },
+    };
+    if (timed) {
+      const end = k.bis || (() => { const m = toMin(k.von) + 90; return pad(Math.floor(m / 60)) + ':' + pad(m % 60); })();
+      ev.start = { dateTime: `${k.datum}T${k.von}:00`, timeZone: 'Europe/Berlin' };
+      ev.end = { dateTime: `${k.datum}T${end}:00`, timeZone: 'Europe/Berlin' };
+    } else {
+      ev.start = { date: k.datum };
+      ev.end = { date: ymd(addDays(new Date(k.datum + 'T12:00'), 1)) };
+    }
+    return ev;
+  }
+  let syncing = false, calErr = '';
+  async function syncCalendar(interactive) {
+    if (syncing || !H.hasGoogle()) return;
+    syncing = true; calErr = '';
+    try {
+      await loadExams();
+      let n = 0;
+      for (const k of exams) {
+        if (k.geloescht) {
+          if (k.gcalId) { await H.calendar('DELETE', '/' + encodeURIComponent(k.gcalId)); k.gcalId = ''; await saveExam(k); n++; }
+          continue;
+        }
+        const sig = examSig(k);
+        if (k.gcalId && k.gcalSig === sig) continue;
+        const ev = gEvent(k);
+        let r = null;
+        if (k.gcalId) { try { r = await H.calendar('PATCH', '/' + encodeURIComponent(k.gcalId), ev); } catch (e) { if (!/404|410/.test(e.message)) throw e; } }
+        if (!r) r = await H.calendar('POST', '', ev);
+        k.gcalId = r.id; k.gcalSig = sig;
+        await saveExam(k); n++;
+      }
+      if (n) H.status(`Google Kalender: ${n} Termin${n === 1 ? '' : 'e'} aktualisiert`, 3000);
+    } catch (e) { calErr = e.message; if (interactive) H.status(e.message, 7000); }
+    finally { syncing = false; if (tab === 'kal' && !$('schoolModal').hidden) render(); }
+  }
+
+  // ---- Kalender (Monat): Klausuren und Hausaufgaben ----
+  function renderCalendar() {
+    const body = $('schoolBody');
+    const m0 = calMonth, first = monday(m0), today = ymd(new Date());
+    const months = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+    let html = `<div class="sp-head"><button class="btn" data-m="-1">‹</button><button class="btn" data-m="0">Heute</button><button class="btn" data-m="1">›</button>
+      <b class="sp-title">${months[m0.getMonth()]} ${m0.getFullYear()}</b><span class="spacer"></span>
+      <button class="btn" data-m="neu">+ Klausur</button><button class="btn" data-m="g" title="Klausuren mit Google Kalender abgleichen">Google Kalender ↻</button></div>`;
+    if (calErr) html += `<p class="hint small red">${esc(calErr)}</p>`;
+    html += '<div class="kal-grid">' + DAYS.map((d) => `<div class="kal-dh">${d}</div>`).join('');
+    for (let i = 0; i < 42; i++) {
+      const d = addDays(first, i), ds = ymd(d);
+      if (i >= 35 && d.getMonth() !== m0.getMonth()) break;
+      const ex = exams.filter((k) => !k.geloescht && k.datum === ds);
+      const hw = homework.filter((h) => !h.geloescht && h.faellig === ds);
+      html += `<div class="kal-day${d.getMonth() !== m0.getMonth() ? ' other' : ''}${ds === today ? ' today' : ''}"><div class="kal-n">${d.getDate()}</div>
+        ${ex.map((k) => `<div class="kal-ex" data-k="${esc(k.id)}" title="${esc(examTitle(k))}">${k.von ? k.von + ' ' : ''}${esc(k.art === 'Klausur' ? (k.kurs || k.fach) : examTitle(k))}${k.gcalId ? '' : ' <span title="noch nicht im Google Kalender">⏳</span>'}</div>`).join('')}
+        ${hw.map((h) => `<div class="kal-hw${h.erledigt ? ' done' : ''}"><span class="sp-dot ${h.erledigt ? 'done' : 'open'}"></span> ${esc(h.fach || subjName(h.fachId) || 'HA')}</div>`).join('')}
+      </div>`;
+    }
+    html += '</div><p class="hint small sp-legend"><span class="kal-ex lg">Klausur</span> <span><span class="sp-dot open"></span> Hausaufgabe offen</span> <span><span class="sp-dot done"></span> erledigt</span> <span>⏳ noch nicht im Google Kalender</span></p>';
+    html += '<p class="hint small">Klausuren eintragen: Klausurenplan als Notiz (Titel mit „Klausur“) öffnen und deine Klausuren mit dem Textmarker markieren – die App liest sie nach 15 Sekunden ein. Oder mit dem KI-Lasso umkreisen → „📅 Klausuren“.</p>';
+    body.innerHTML = html;
+    body.onclick = (e) => {
+      if (tab !== 'kal') return;
+      const b = e.target.closest('[data-m]');
+      if (b) {
+        const v = b.dataset.m;
+        if (v === 'g') return syncCalendar(true);
+        if (v === 'neu') return editExam({});
+        calMonth = v === '0' ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m0.getFullYear(), m0.getMonth() + +v, 1);
+        return render();
+      }
+      const k = e.target.closest('[data-k]');
+      if (k) editExam(exams.find((x) => x.id === k.dataset.k));
+    };
+  }
+  function editExam(k0) {
+    const isNew = !k0.id;
+    const k = isNew ? { id: 'kl-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), art: 'Klausur', quelle: 'hand', datum: ymd(new Date()) } : k0;
+    const s = sheet(`<h3>${isNew ? 'Neue Klausur' : esc(examTitle(k))}</h3>
+      <label>Fach / Kurs<input id="klFach" type="text" value="${esc(k.fach || '')}" placeholder="z. B. Mathematik"></label>
+      <label>Kurs-Code (wie im Stundenplan)<input id="klKurs" type="text" value="${esc(k.kurs || '')}" placeholder="z. B. 3m2"></label>
+      <label>Art<input id="klArt" type="text" value="${esc(k.art || 'Klausur')}"></label>
+      <label>Datum<input id="klDatum" type="date" value="${esc(k.datum || '')}"></label>
+      <div class="row"><label>von<input id="klVon" type="time" value="${esc(k.von || '')}"></label><label>bis<input id="klBis" type="time" value="${esc(k.bis || '')}"></label></div>
+      <label>Raum<input id="klRaum" type="text" value="${esc(k.raum || '')}"></label>
+      <label>Notiz<input id="klNotiz" type="text" value="${esc(k.notiz || '')}"></label>
+      <p class="hint small">${k.gcalId ? 'Im Google Kalender eingetragen (Erinnerung 1 Woche, 2 Tage, 1 Tag vorher).' : 'Wird in den Google Kalender eingetragen.'}</p>
+      <div class="row">${isNew ? '' : '<button class="btn danger" data-a="del">Löschen</button>'}<div class="spacer"></div><button class="btn primary" data-a="save">Speichern</button></div>`,
+    async (a) => {
+      if (a === 'del') {
+        if (!confirm('Klausur löschen? (auch aus dem Google Kalender)')) return;
+        k.geloescht = true; s.hidden = true; await saveExam(k); render(); syncCalendar(true); return;
+      }
+      if (a !== 'save') return;
+      const v = (id) => s.querySelector('#' + id).value.trim();
+      if (!v('klFach') && !v('klKurs')) { alert('Bitte Fach oder Kurs eintragen.'); return; }
+      if (!v('klDatum')) { alert('Bitte ein Datum wählen.'); return; }
+      Object.assign(k, { fach: v('klFach') || v('klKurs'), kurs: v('klKurs'), art: v('klArt') || 'Klausur', datum: v('klDatum'), von: v('klVon'), bis: v('klBis'), raum: v('klRaum'), notiz: v('klNotiz') });
+      const sub = subjects.find((x) => k.kurs && x.name.toLowerCase() === k.kurs.toLowerCase());
+      if (sub) k.fachId = sub.id;
+      s.hidden = true;
+      await saveExam(k); render(); syncCalendar(true);
+    });
   }
 
   // ---------------- Abwesenheiten ----------------
@@ -554,11 +806,12 @@
     $('schoolClose').onclick = () => { $('schoolModal').hidden = true; };
     bindSettings();
     H.store.get('hausaufgaben').then((l) => { homework = l || []; changed(); });
+    H.store.get('klausuren').then((l) => { if (l && !exams.length) exams = l; });
     H.store.get('untisFaecher').then((l) => { if (l && !subjects.length) subjects = l; });
     // aus einer Benachrichtigung geöffnet
     if (location.hash === '#hausaufgaben') { history.replaceState(null, '', location.pathname + location.search); setTimeout(() => open('ha'), 300); }
     if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.open === 'hausaufgaben') open('ha'); });
   }
 
-  global.Schule = { init, open, renderSettings, fromNote, addDetected, marksFor, guessSubject, parseDue, _test: { periodInfo, timeRows, assignHomework } };
+  global.Schule = { init, open, renderSettings, fromNote, addDetected, marksFor, guessSubject, parseDue, recognizeExams, syncCalendar, _test: { periodInfo, timeRows, assignHomework } };
 })(typeof self !== 'undefined' ? self : this);

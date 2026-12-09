@@ -305,6 +305,22 @@ export async function route(req, url, readBody) {
     const r = await mailAll('Handschrift: Test', 'Test: Erinnerungen per Mail kommen an.');
     return r.gesendet ? { ok: true } : { code: 400, error: r.fehler || 'Keine Gmail-Adresse eingerichtet' };
   }
+  if (p === '/schule/klausuren' && req.method === 'GET') {
+    return { liste: await load('klausuren.json', []) };
+  }
+  if (p === '/schule/klausur' && req.method === 'POST') {
+    const b = await readBody();
+    if (!b.id) return { code: 400, error: 'id fehlt' };
+    const list = await load('klausuren.json', []);
+    let k = list.find((x) => x.id === b.id);
+    if (!k) { k = { id: String(b.id), erstellt: Date.now() }; list.push(k); }
+    for (const f of ['datum', 'fach', 'kurs', 'fachId', 'art', 'stunden', 'von', 'bis', 'raum', 'notiz', 'notizId', 'seite', 'quelle', 'gcalId', 'gcalSig', 'geloescht'])
+      if (f in b) k[f] = b[f];
+    k.geaendert = Date.now();
+    // gelöschte, die auch aus Google entfernt sind, nach 30 Tagen vergessen
+    await save('klausuren.json', list.filter((x) => !(x.geloescht && !x.gcalId && Date.now() - x.geaendert > 30 * 86400e3)));
+    return { ok: true, klausur: k };
+  }
   if (p === '/push/schluessel' && req.method === 'GET') return { key: (await vapidKeys()).pub };
   if (p === '/push/abo' && req.method === 'POST') {
     const b = await readBody();

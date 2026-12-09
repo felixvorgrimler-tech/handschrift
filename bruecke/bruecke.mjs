@@ -55,6 +55,26 @@ const FILL_SCHEMA = {
   required: ['erklaerung', 'eintraege'],
 };
 
+const KLAUSUR_SCHEMA = {
+  type: 'object',
+  properties: {
+    hinweis: { type: 'string' },
+    klausuren: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          datum: { type: 'string' }, fach: { type: 'string' }, kurs: { type: 'string' }, art: { type: 'string' },
+          stunden: { type: 'string' }, von: { type: 'string' }, bis: { type: 'string' }, raum: { type: 'string' },
+          notiz: { type: 'string' }, markiert: { type: 'boolean' },
+        },
+        required: ['datum', 'fach'],
+      },
+    },
+  },
+  required: ['klausuren'],
+};
+
 // Claude Code im Druckmodus ausführen → { result, structured }
 function runClaude(prompt, { cwd, schema, system }) {
   return new Promise((resolve, reject) => {
@@ -98,6 +118,12 @@ async function handle(req) {
       await writeFile(img, Buffer.from(req.image, 'base64'));
     }
     const see = img ? `Lies zuerst mit dem Read-Werkzeug das Bild ${img} (das ist der Ausschnitt bzw. die Seite).\n\n` : '';
+    if (req.mode === 'klausuren') {
+      const { result, structured } = await runClaude(see + req.prompt, { cwd: dir, schema: KLAUSUR_SCHEMA, system: req.system });
+      const data = structured || jsonFrom(result);
+      if (!data || !Array.isArray(data.klausuren)) return { hinweis: result || '(keine Antwort)', klausuren: [] };
+      return data;
+    }
     if (req.mode === 'fill') {
       const { result, structured } = await runClaude(see + req.prompt, { cwd: dir, schema: FILL_SCHEMA, system: req.system });
       const data = structured || jsonFrom(result);

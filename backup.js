@@ -5,6 +5,8 @@
   'use strict';
   const DEFAULT_CLIENT_ID = '745193282893-umard5hsiik77civ65mo8vsmo4d0rnjd.apps.googleusercontent.com';   // Google-OAuth-Client-ID (öffentlich, kein Geheimnis); sonst die aus den Einstellungen
   const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  const CAL_SCOPE = 'https://www.googleapis.com/auth/calendar.events';   // nur Termine anlegen/ändern, erst wenn der Kalender genutzt wird
+  const scopes = () => (st.calendar ? SCOPE + ' ' + CAL_SCOPE : SCOPE);
   const FOLDER = 'Handschrift-Backup';
   const DAY = 20 * 3600 * 1000;   // „täglich“: frühestens nach 20 Stunden wieder
   const API = 'https://www.googleapis.com/drive/v3', UP = 'https://www.googleapis.com/upload/drive/v3';
@@ -30,7 +32,8 @@
 
   let ui = { status: () => {}, flush: async () => {} };
   let st = { clientId: '', auto: true, last: 0, notes: {}, files: {}, folderId: '' };
-  let token = null, tokenUntil = 0, busy = false;
+  let token = null, tokenUntil = 0, busy = false, granted = '';
+  const hasCal = () => granted.includes(CAL_SCOPE);
   const saveState = () => kvSetMany([['backup', st]]);
   const clientId = () => (st.clientId || DEFAULT_CLIENT_ID).trim();
 
@@ -52,8 +55,8 @@
     const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
     sessionStorage.setItem(PENDING, JSON.stringify({ state, action, at: Date.now() }));
     const q = new URLSearchParams({ client_id: clientId(), redirect_uri: location.origin + location.pathname, response_type: 'token',
-      scope: SCOPE, include_granted_scopes: 'true', state });
-    if (interactive && !st.last) q.set('prompt', 'consent');
+      scope: scopes(), include_granted_scopes: 'true', state });
+    if (interactive && (!st.last || (st.calendar && !hasCal()))) q.set('prompt', 'consent');
     ui.status('Sicherung: Weiter zur Google-Anmeldung …');
     location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + q);
     return new Promise(() => {});   // die Seite wird verlassen
@@ -70,6 +73,7 @@
     if (!pend || pend.state !== p.get('state')) return { error: 'Antwort von Google passt nicht zur Anfrage' };
     if (p.get('error')) return { error: p.get('error'), action: pend.action };
     token = p.get('access_token'); tokenUntil = Date.now() + (+p.get('expires_in') || 3600) * 1000;
+    granted = p.get('scope') || '';
     return { action: pend.action };
   }
 
@@ -80,14 +84,14 @@
     await loadGis();
     return new Promise((res, rej) => {
       const tc = global.google.accounts.oauth2.initTokenClient({
-        client_id: clientId(), scope: SCOPE,
+        client_id: clientId(), scope: scopes(), include_granted_scopes: true,
         callback: (r) => {
           if (r.error) return rej(new Error('Google-Anmeldung: ' + (r.error_description || r.error)));
-          token = r.access_token; tokenUntil = Date.now() + (+r.expires_in || 3600) * 1000; res(token);
+          token = r.access_token; tokenUntil = Date.now() + (+r.expires_in || 3600) * 1000; granted = r.scope || ''; res(token);
         },
         error_callback: (e) => rej(new Error('Google-Anmeldung abgebrochen' + (e && e.type ? ' (' + e.type + ')' : ''))),
       });
-      tc.requestAccessToken({ prompt: interactive && !st.last ? 'consent' : '' });
+      tc.requestAccessToken({ prompt: interactive && (!st.last || (st.calendar && !hasCal())) ? 'consent' : '' });
     });
   }
   async function g(url, opts = {}) {
@@ -291,6 +295,9 @@
     if (back && back.error) {
       ui.status('Sicherung: Google-Anmeldung fehlgeschlagen (' + back.error + ')', 6000);
       if (back.action === 'auto') { st.last = Date.now() - DAY + 3600e3; await saveState(); }   // in einer Stunde wieder versuchen
+    } else if (back && back.action === 'kalender') {
+      setTimeout(() => ui.kalender && ui.kalender(), 500);
+      return st;
     } else if (back) {
       const job = back.action === 'restore' ? restore() : run(back.action !== 'auto');
       Promise.resolve(job).then(() => ui.done && ui.done(), (e) => { console.error(e); ui.status('Sicherung fehlgeschlagen: ' + e.message, 6000); });
@@ -318,5 +325,24 @@
     finally { fetch(`${API}/files/${f.id}`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } }).catch(() => {}); }
   }
 
-  global.Backup = { init, run, restore, configure, state: () => st, onWifi, packNote, unpackNote, hasClient: () => !!clientId(), hasToken, ocrImage };
+  // ---- Google Kalender: Termine im Hauptkalender anlegen, ändern, löschen ----
+  async function calendar(method, path, body) {
+    if (!st.calendar) { st.calendar = true; await saveState(); }
+    if (token && !hasCal()) token = null;          // bisherige Anmeldung ohne Kalender-Berechtigung: neu fragen
+    await getToken(true, 'kalender');
+    const r = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events' + (path || ''), {
+      method, headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (r.status === 204 || (method === 'DELETE' && (r.status === 404 || r.status === 410))) return null;
+    const t = await r.text();
+    if (!r.ok) {
+      if (/accessNotConfigured|has not been used|is disabled/i.test(t)) throw new Error('Google Kalender ist für die App noch nicht freigeschaltet: im Google-Cloud-Projekt die „Google Calendar API“ aktivieren.');
+      if (r.status === 401 || r.status === 403) { token = null; throw new Error('Google Kalender: keine Berechtigung (' + r.status + '). Bitte noch einmal versuchen und den Kalender-Zugriff erlauben.'); }
+      throw new Error(`Google Kalender: ${r.status} ${t.slice(0, 160)}`);
+    }
+    return t ? JSON.parse(t) : null;
+  }
+
+  global.Backup = { init, run, restore, configure, state: () => st, onWifi, packNote, unpackNote, hasClient: () => !!clientId(), hasToken, ocrImage, calendar, hasCal };
 })(typeof self !== 'undefined' ? self : this);
