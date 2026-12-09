@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09f';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-09g';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -3003,20 +3003,14 @@
 
   // ---------------- KI-Lasso: Bereich umkreisen → Ausschnitt an Claude ----------------
   let aiArea = null;      // letzter Ausschnitt { note, x0, y0, x1, y1, jpeg, thumb }
-  async function lassoImage(poly) {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-    const pad = 6;
-    x0 = Math.max(spanX0(), x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(spanX1(), x1 + pad); y1 += pad;
-    const w = x1 - x0, h = y1 - y0;
-    if (w < 8 || h < 8) return null;
-    const k = Math.min(4, 1568 / Math.max(w, h));   // Pixel je Einheit; längste Seite höchstens 1568 px
+  // Seitenbereich (Hintergründe + Striche) in eine Leinwand zeichnen; k = Pixel je Einheit
+  async function renderRegion(x0, y0, x1, y1, k, poly) {
     const cv = document.createElement('canvas');
-    cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+    cv.width = Math.max(1, Math.round((x1 - x0) * k)); cv.height = Math.max(1, Math.round((y1 - y0) * k));
     const c = cv.getContext('2d');
     c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
     c.setTransform(k, 0, 0, k, -x0 * k, -y0 * k);
-    for (let i = Math.max(0, pageOf(y0)); i <= pageOf(y1); i++) {
+    for (let i = Math.max(0, pageOf(y0)); i <= Math.min(pageCount() - 1, pageOf(y1)); i++) {
       await ensureBackground(i);
       const bg = pageBackground(i, false);
       if (bg) c.drawImage(bg.img, bg.rect[0], pTop(i) + bg.rect[1], bg.rect[2], bg.rect[3]);
@@ -3026,16 +3020,33 @@
       if (b.x1 < x0 || b.x0 > x1 || b.y1 < y0 || b.y0 > y1 || st.hidden) continue;
       Ink.drawStroke(c, st, 1);
     }
-    // nur der umkreiste Bereich: außen weiß
-    c.globalCompositeOperation = 'destination-in';
-    c.beginPath(); poly.forEach(([x, y], j) => (j ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath();
-    c.fillStyle = '#000'; c.fill();
-    c.globalCompositeOperation = 'destination-over';
-    c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+    if (poly) {   // nur der umkreiste Bereich: außen weiß
+      c.globalCompositeOperation = 'destination-in';
+      c.beginPath(); poly.forEach(([x, y], j) => (j ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath();
+      c.fillStyle = '#000'; c.fill();
+      c.globalCompositeOperation = 'destination-over';
+      c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+    }
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    return cv;
+  }
+
+  async function lassoImage(poly) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    const pad = 6;
+    x0 = Math.max(spanX0(), x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(spanX1(), x1 + pad); y1 += pad;
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 8 || h < 8) return null;
+    // Pixel je Einheit: direkt über die API bis 2576 px / 3,6 MP (Koordinaten 1:1); über den Heimserver
+    // (Claude Code verkleinert große Bilder selbst) wie bisher höchstens 1568 px
+    const viaBridge = !!(await bridgeConf());
+    const k = viaBridge ? Math.min(4, 1568 / Math.max(w, h)) : Math.min(4, 2576 / Math.max(w, h), Math.sqrt(3.6e6 / (w * h)));
+    const cv = await renderRegion(x0, y0, x1, y1, k, poly);
     const tw = 240, th = Math.round(tw * cv.height / cv.width);
     const t = document.createElement('canvas'); t.width = tw; t.height = Math.min(th, 360);
     t.getContext('2d').drawImage(cv, 0, 0, tw, th);
-    return { note: state.noteId, x0, y0, x1, y1, k, pw: cv.width, ph: cv.height, jpeg: cv.toDataURL('image/jpeg', 0.9).split(',')[1], thumb: t.toDataURL('image/jpeg', 0.8) };
+    return { note: state.noteId, x0, y0, x1, y1, k, pw: cv.width, ph: cv.height, cv, jpeg: cv.toDataURL('image/jpeg', 0.9).split(',')[1], thumb: t.toDataURL('image/jpeg', 0.8) };
   }
 
   async function aiLassoDone(poly, client) {
@@ -3069,6 +3080,7 @@
             type: 'object',
             properties: {
               text: { type: 'string', description: 'Was dort hingeschrieben wird (nur die Antwort, ohne Wiederholung der Aufgabe).' },
+              feld: { type: 'number', description: 'Nummer des markierten Antwortfelds, in das die Antwort gehört (aus der Feldliste). Dann x und y des Felds übernehmen.' },
               x: { type: 'number', description: 'Pixel von links im Bild, wo der Text beginnt.' },
               y: { type: 'number', description: 'Pixel von oben: Grundlinie, auf der der Text steht (bei einer Lücke: die Unterstrich-Linie bzw. die Grundlinie des umgebenden Textes). Darf größer als die Bildhöhe sein, wenn die Antwort unter die Aufgabe gehört.' },
               breite: { type: 'number', description: 'Verfügbare Breite in Pixeln (z. B. Länge der Lücke). Weglassen, wenn bis zum rechten Rand Platz ist.' },
@@ -3093,20 +3105,31 @@
     const im = document.createElement('img'); im.src = area.thumb; im.className = 'cthumb'; mine.prepend(im);
     const out = claudeBubble('assistant', 'Claude löst die Aufgabe …');
     try {
+      // freie Antwortlinien im Ausschnitt suchen und im Bild für Claude nummerieren
+      const fields = findFields(area);
+      const image = fields.length ? markFields(area, fields) : area.jpeg;
+      const cw = charWidth() * area.k;   // mittlere Zeichenbreite der Handschrift in Bildpixeln
+      const flist = fields.map((f, i) => `Feld ${i + 1}: x=${Math.round(f.x0)}, y=${Math.round(f.y)}, breite=${Math.round(f.x1 - f.x0)} (passt etwa ${Math.max(2, Math.floor((f.x1 - f.x0) / cw))} Zeichen)`).join('\n');
       const task = (q ? `Aufgabe des Schülers: ${q}\n\n` : 'Löse die Aufgabe(n) auf diesem Ausschnitt.\n\n')
-        + `Das Bild ist ${area.pw} × ${area.ph} Pixel groß. Trage jede Antwort mit dem Werkzeug genau dort ein, wo sie hingehört: `
-        + 'bei Lückentext in die jeweilige Lücke (jede Lücke ein eigener Eintrag), bei Rechnungen hinter das „=“, '
-        + 'bei Fragen in die Antwortzeilen bzw. in den freien Platz unter der Aufgabe. Gibt es im Bild keinen Platz, '
-        + `setze y knapp unter das Bild (größer als ${area.ph}). Schreibe Formeln mit Unicode (x², √, π, ·), nicht LaTeX. `
-        + 'Antworte knapp wie ein Schüler im Heft, ohne Lösungsweg-Romane.';
+        + `Das Bild ist ${area.pw} × ${area.ph} Pixel groß (x von links, y von oben). `
+        + (fields.length ? `Die App hat freie Antwortlinien gefunden und im Bild blau umrahmt und nummeriert:\n${flist}\n`
+          + 'Gehört eine Antwort auf eine dieser Linien, gib die Feldnummer an und übernimm x, y und breite genau aus der Liste. '
+          + 'Nicht jede markierte Linie ist ein Antwortfeld (Rahmen, Trennlinien): nimm nur die passenden. '
+          + 'Halte dich an die Zeichenzahl des Felds (sonst wird die Schrift winzig); steht vor der Linie schon „α =“ o. Ä., schreibe nur den Wert. ' : '')
+        + 'Für Stellen ohne Linie (hinter „=“, in Kästchen, Platz unter der Aufgabe) gib x und y selbst an: y ist die Grundlinie, '
+        + `die Stelle muss frei sein (nie auf gedruckten Text, Formeln oder schon Geschriebenes; die App rückt sonst zur nächsten freien Stelle). Ein Zeichen der Handschrift ist etwa ${Math.round(cw)} px breit. `
+        + 'Jede Lücke ist ein eigener Eintrag, in Lesereihenfolge. Gibt es im Bild keinen Platz, '
+        + `setze y knapp unter das Bild (größer als ${area.ph}). Schreibe Formeln mit Unicode (x², √, π, ·, →), nicht LaTeX. `
+        + 'Antworte knapp wie ein Schüler im Heft, ohne Lösungsweg-Romane; längere Rechnungen nur, wenn die Aufgabe sie verlangt und Platz da ist.';
       const sys = 'Du hilfst einem Schüler, Aufgaben in seinen Notizen zu lösen (Arbeitsblätter, Schulbuchseiten, eigene Mitschriften). '
-        + 'Die Lösungen werden automatisch in seiner Handschrift an die angegebenen Stellen geschrieben; die Positionen müssen deshalb genau sein.';
+        + 'Die Lösungen werden automatisch in seiner Handschrift an die angegebenen Stellen geschrieben; die Positionen müssen deshalb genau sein. '
+        + 'Die blauen Rahmen und Nummern im Bild hat die App eingezeichnet, sie gehören nicht zum Arbeitsblatt.';
       let input;
       if (bridge) {
         out.textContent = 'Claude löst die Aufgabe (über deinen Heimserver) …';
         try {
-          input = await bridgeAsk(bridge, { mode: 'fill', image: area.jpeg, system: sys,
-            prompt: task.replace('mit dem Werkzeug', '') + '\nGib als Ergebnis erklaerung (1–3 Sätze) und eintraege (text, x, y in Pixeln des Bildes, '
+          input = await bridgeAsk(bridge, { mode: 'fill', image, system: sys,
+            prompt: task + '\nGib als Ergebnis erklaerung (1–3 Sätze) und eintraege (text, x, y in Pixeln des Bildes, '
               + 'y = Grundlinie, optional breite und schrifthoehe = Höhe eines kleinen x in Pixeln) zurück.' });
         } catch (e) { out.textContent = e.message; out.className = 'cmsg info'; return; }
       } else {
@@ -3121,10 +3144,11 @@
           fallbacks: 'default',
           system: sys,
           tools: [FILL_TOOL],
-          tool_choice: { type: 'tool', name: FILL_TOOL.name },
+          tool_choice: { type: 'auto' },   // erzwungene Werkzeugwahl lehnt das Modell ab; der Auftrag verlangt das Werkzeug
+          output_config: { effort: 'high' },
           messages: [{ role: 'user', content: [
-            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: area.jpeg } },
-            { type: 'text', text: task },
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
+            { type: 'text', text: task + '\n\nTrage die Antworten mit dem Werkzeug antworten_eintragen ein (genau ein Aufruf).' },
           ] }],
         });
         msg = await stream.finalMessage();
@@ -3138,13 +3162,17 @@
         return;
       }
       const use = msg.content.find((b) => b.type === 'tool_use');
-      if (msg.stop_reason === 'refusal' || !use) { out.textContent = '(Claude hat keine Antwort zum Eintragen geliefert.)'; out.className = 'cmsg info'; return; }
+      if (msg.stop_reason === 'refusal' || !use) {
+        const txt = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+        out.textContent = txt || '(Claude hat keine Antwort zum Eintragen geliefert.)'; out.className = 'cmsg info'; return;
+      }
       input = use.input;
       }
       const items = Array.isArray(input.eintraege) ? input.eintraege : [];
-      const added = placeAnswers(area, items);
+      const { strokes: added, skipped } = await placeAnswers(area, items, fields);
       const list = items.map((it) => '• ' + it.text).join('\n');
-      out.textContent = (input.erklaerung || '') + (list ? '\n\n' + list : '');
+      out.textContent = (input.erklaerung || '') + (list ? '\n\n' + list : '')
+        + (skipped.length ? '\n\nKein freier Platz auf der Seite für:\n' + skipped.map((t) => '• ' + t).join('\n') : '');
       if (added.length) showStatus('In deiner Handschrift eingetragen (Rückgängig entfernt es)', 2500);
     } catch (e) {
       console.error(e);
@@ -3156,35 +3184,149 @@
     }
   }
 
-  // Einträge (Pixel im Ausschnitt) → Seite, in eigener Handschrift; ein Schritt zum Rückgängigmachen
-  function placeAnswers(area, items) {
+  // freie Antwortlinien im Ausschnitt (Pixel des Ausschnitts)
+  function findFields(area) {
+    try {
+      const img = area.cv.getContext('2d').getImageData(0, 0, area.cv.width, area.cv.height);
+      const mask = Fill.inkMask(img), light = Fill.inkMask(img, 195);
+      const xh = Glyphs.xHeight(state.settings.lineSpacing) * area.k;
+      return Fill.findLines(light, Fill.integral(mask), Fill.integral(light), xh).slice(0, 60);
+    } catch (e) { console.warn('Felder', e); return []; }
+  }
+  // Kopie des Ausschnitts mit blauen Rahmen und Nummern über den Feldern (nur für Claude)
+  function markFields(area, fields) {
+    const cv = document.createElement('canvas'); cv.width = area.cv.width; cv.height = area.cv.height;
+    const c = cv.getContext('2d');
+    c.drawImage(area.cv, 0, 0);
+    const xh = Glyphs.xHeight(state.settings.lineSpacing) * area.k, fs = Math.max(11, Math.round(xh * 1.1));
+    c.lineWidth = Math.max(1.5, xh * 0.12); c.font = `bold ${fs}px sans-serif`; c.textBaseline = 'top';
+    fields.forEach((f, i) => {
+      const hgt = xh * 2;
+      c.strokeStyle = 'rgba(30,100,255,0.9)'; c.strokeRect(f.x0, f.y - hgt, f.x1 - f.x0, hgt);
+      const label = String(i + 1), tw = c.measureText(label).width + 6;
+      c.fillStyle = 'rgba(30,100,255,0.95)'; c.fillRect(f.x0, f.y - hgt, tw, fs + 4);
+      c.fillStyle = '#fff'; c.fillText(label, f.x0 + 3, f.y - hgt + 2);
+    });
+    return cv.toDataURL('image/jpeg', 0.9).split(',')[1];
+  }
+
+  // Einträge (Pixel im Ausschnitt) → Seite, in eigener Handschrift, nur auf freie Stellen; ein Schritt zum Rückgängigmachen
+  async function placeAnswers(area, items, fields = []) {
     const ls = state.settings.lineSpacing, baseXh = Glyphs.xHeight(ls);
     const ink = { color: state.pens.ball.color, width: state.pens.ball.width };
+    // Tintenkarte der Umgebung (ganze Seitenbreite, Ausschnitt plus Platz darunter), um Überschreiben zu vermeiden
+    const KM = 1.5, mx0 = spanX0(), mx1 = spanX1(), my0 = Math.max(0, area.y0 - ls), my1 = area.y1 + Math.max(ls * 8, (area.y1 - area.y0) * 0.6);
+    let S = null;
+    try {
+      const cv = await renderRegion(mx0, my0, mx1, my1, KM);
+      S = Fill.integral(Fill.inkMask(cv.getContext('2d').getImageData(0, 0, cv.width, cv.height)));
+    } catch (e) { console.warn('Tintenkarte', e); }
+    const toM = (b) => ({ x0: (b.x0 - mx0) * KM, y0: (b.y0 - my0) * KM, x1: (b.x1 - mx0) * KM, y1: (b.y1 - my0) * KM });
+    const taken = [];   // schon gesetzte Antworten (Kartenpixel)
+    // Antwortfelder bleiben für ihre Antworten frei: andere Einträge weichen ihnen aus
+    const reserved = fields.map((g) => toM({ x0: area.x0 + g.x0 / area.k, y0: area.y0 + g.y / area.k - baseXh * 2.2, x1: area.x0 + g.x1 / area.k, y1: area.y0 + g.y / area.k }));
     const all = [];
-    for (const it of items) {
+    const used = new Set();
+    // Antworten auf erkannten Linien zuerst (die sichersten), dann der Rest in Lesereihenfolge
+    const order = items.map((it, i) => ({ it, i, f: fieldOf(it) })).sort((a, b) => (a.f ? 0 : 1) - (b.f ? 0 : 1) || a.i - b.i);
+    function fieldOf(it) {
+      let f = Number.isInteger(it.feld) && fields[it.feld - 1];
+      if (!f && isFinite(it.x) && isFinite(it.y)) {   // Koordinaten nahe einer Linie → auf die Linie
+        const xhp = baseXh * area.k;
+        f = fields.find((g) => Math.abs(g.y - it.y) < xhp * 1.6 && it.x >= g.x0 - xhp * 2 && it.x < g.x1 - xhp);
+      }
+      return f || null;
+    }
+    const skipped = [];
+    for (const { it, f } of order) {
       const text = String(it.text || '').trim();
-      if (!text || !isFinite(it.x) || !isFinite(it.y)) continue;
-      const x = area.x0 + it.x / area.k, y = area.y0 + it.y / area.k;
-      // Größe: wie der umgebende Text (x-Höhe), aber in vernünftigen Grenzen um die eigene Größe
+      if (!text) continue;
+      let x, y, gap = 0;
       let xh = isFinite(it.schrifthoehe) && it.schrifthoehe > 0 ? it.schrifthoehe / area.k : baseXh;
       xh = Math.min(baseXh * 1.4, Math.max(baseXh * 0.6, xh));
-      const gap = isFinite(it.breite) && it.breite > 0 ? it.breite / area.k : 0;
-      const right = gap ? x + gap : rightEdge();
-      // Lücke: auf eine Zeile verkleinern statt umbrechen
-      if (gap && !text.includes('\n')) {
-        const test = glyphStrokes(text, { x, y }, 1e6, ink, { xh });
-        const wTxt = test.reduce((m, st) => Math.max(m, st.bounds.x1), x) - x;
-        if (wTxt > gap) xh = Math.max(baseXh * 0.55, xh * gap / wTxt);
+      if (f && !used.has(f)) {
+        used.add(f);
+        x = area.x0 + f.x0 / area.k + xh * 0.3; y = area.y0 + f.y / area.k - xh * 0.25;
+        gap = (f.x1 - f.x0) / area.k - xh * 0.5;
+      } else {
+        if (!isFinite(it.x) || !isFinite(it.y)) continue;
+        x = area.x0 + it.x / area.k; y = area.y0 + it.y / area.k;
+        if (isFinite(it.breite) && it.breite > 0) gap = it.breite / area.k;
+      }
+      const p = Math.max(0, pageOf(y));
+      const pageRight = sized(p) ? pX(p) + pW(p) - 8 : rightEdge();
+      const left = pX(p) + 8;
+      x = Math.min(Math.max(x, left), pageRight - xh * 4);   // nie links neben oder rechts hinter die Seite
+      const right = Math.min(pageRight, gap ? x + gap : Infinity);
+      const oneLine = !text.includes('\n');
+      // Größe: in eine Lücke auf eine Zeile verkleinern; sonst lieber etwas kleiner als über den Rand
+      const width = (sz) => { const t = glyphStrokes(text, { x: 0, y: 0 }, 1e6, ink, { xh: sz }); return t.reduce((m, st) => Math.max(m, st.bounds.x1), 0); };
+      if (oneLine) {
+        const room = right - x, wTxt = width(xh);
+        if (wTxt > room) xh = Math.max(baseXh * (gap ? 0.5 : 0.75), xh * room / wTxt);
       }
       const step = Math.max(ls, xh * 3.6);
-      const st = glyphStrokes(text, { x, y }, gap && !text.includes('\n') ? 1e6 : right, ink, { xh, next: (yy) => yy + step });
+      const layout = (at) => glyphStrokes(text, at, oneLine && gap ? 1e6 : Math.max(at.x + xh * 6, right), ink, { xh, next: (yy) => yy + step });
+      let st = layout({ x, y });
+      // Buchstabenvarianten sind zufällig verschieden breit: nachmessen und notfalls weiter verkleinern
+      for (let i = 0; i < 3 && oneLine && st.length; i++) {
+        const over = boundsOf(st).x1 - right;
+        if (over <= 0 || xh <= baseXh * 0.45) break;
+        xh = Math.max(baseXh * 0.45, xh * (right - x) / (right - x + over) * 0.97);
+        st = layout({ x, y });
+      }
+      // frei? sonst nächste freie Stelle suchen (gleiche Zeile nach rechts, dann Zeilen darunter)
+      if (S) {
+        const bb = boundsOf(st), asc = y - bb.y0 + xh * 0.2, desc = bb.y1 - y + xh * 0.1, bw = bb.x1 - x + xh * 0.2;
+        // auf einer Linie: nur über der Linie prüfen (die Linie selbst ist Tinte)
+        const box = toM({ x0: x - xh * 0.1, y0: y - asc, x1: x + bw, y1: f ? area.y0 + f.y / area.k - 1 : y + desc });
+        const block = f ? taken : taken.concat(reserved);
+        if (x + bw > pageRight + xh * 0.5 || !Fill.isFree(S, block, box, f ? 0.02 : 0.003)) {
+          const spot = Fill.findSpot(S, block, {
+            x: (x - mx0) * KM, y: (y - my0) * KM, bw: (bw + xh * 0.7) * KM, asc: asc * KM, desc: desc * KM,
+            left: (left - mx0) * KM, right: (pageRight - mx0) * KM,
+            step: Math.max(ls, xh * 3) * KM * 0.5, maxY: Math.min((my1 - my0) * KM - desc * KM, (y - my0 + ls * 4) * KM), dx: xh * KM,
+          });
+          if (spot) { x = spot.x / KM + mx0 + (spot.x === (x - mx0) * KM ? 0 : xh * 0.7); y = spot.y / KM + my0; st = layout({ x, y }); }
+          else {
+            // schmaler umbrechen (mehrzeilig) und erneut suchen; sonst nicht schreiben, sondern im Chat melden
+            let ok = false;
+            for (const frac of [0.6, 0.4, 0.28]) {
+              const wrapW = (pageRight - left) * frac;
+              const t = glyphStrokes(text, { x: 0, y: 0 }, wrapW, ink, { xh, next: (yy) => yy + step });
+              if (!t.length) break;
+              const tb = boundsOf(t), bw2 = tb.x1 + xh * 0.2, asc2 = -tb.y0 + xh * 0.2, desc2 = tb.y1 + xh * 0.1;
+              const sp = Fill.findSpot(S, block, {
+                x: (left - mx0) * KM, y: (y - my0) * KM, bw: bw2 * KM, asc: asc2 * KM, desc: desc2 * KM,
+                left: (left - mx0) * KM, right: (pageRight - mx0) * KM, step: step * KM * 0.5, maxY: Math.min((my1 - my0 - desc2) * KM, (y - my0 + ls * 4) * KM), dx: xh * KM,
+              });
+              if (sp) { x = sp.x / KM + mx0; y = sp.y / KM + my0; st = glyphStrokes(text, { x, y }, x + wrapW, ink, { xh, next: (yy) => yy + step }); ok = true; break; }
+            }
+            if (!ok) { skipped.push(text); continue; }
+          }
+        }
+        const nb = boundsOf(st);
+        taken.push(toM({ x0: nb.x0 - xh * 0.3, y0: nb.y0 - xh * 0.3, x1: nb.x1 + xh * 0.3, y1: nb.y1 + xh * 0.3 }));
+      }
       all.push(...st);
     }
-    if (!all.length) return all;
-    page.strokes.push(...all);
-    pushAction({ type: 'add', strokes: all });
-    afterGlyphs(all);
-    return all;
+    if (all.length) {
+      page.strokes.push(...all);
+      pushAction({ type: 'add', strokes: all });
+      afterGlyphs(all);
+    }
+    return { strokes: all, skipped };
+  }
+  // mittlere Zeichenbreite der eigenen Handschrift (Einheiten) bei normaler Größe
+  function charWidth() {
+    const sample = 'Winkel 0,35 (2|-3) ≈ x² + 14';
+    const t = glyphStrokes(sample, { x: 0, y: 0 }, 1e6, { color: '#000', width: 1 }, { xh: Glyphs.xHeight(state.settings.lineSpacing) });
+    return t.length ? boundsOf(t).x1 / sample.length : Glyphs.xHeight(state.settings.lineSpacing) * 0.9;
+  }
+  function boundsOf(strokes) {
+    const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (const st of strokes) { b.x0 = Math.min(b.x0, st.bounds.x0); b.y0 = Math.min(b.y0, st.bounds.y0); b.x1 = Math.max(b.x1, st.bounds.x1); b.y1 = Math.max(b.y1, st.bounds.y1); }
+    return b;
   }
 
   function aiSend() {
@@ -4859,7 +5001,7 @@
         else navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller ? reloadOnce() : navigator.serviceWorker.addEventListener('controllerchange', reloadOnce));
       }
     }
-    window.__app = { state, page, pad, engine };
+    window.__app = { state, page, pad, engine, fill: { lassoImage, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
   }
 
   init();
