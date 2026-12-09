@@ -129,8 +129,9 @@
   function periodInfo(p, d) {
     const els = p.elements || [];
     const get = (type, list, nameOf) => els.filter((e) => e.type === type).map((e) => {
-      const cur = lookup(list, e.id), org = e.orgId ? lookup(list, e.orgId) : null;
-      return { name: cur ? nameOf(cur) : (e.id ? '?' : ''), full: cur && (cur.longName || [cur.firstName, cur.lastName].filter(Boolean).join(' ')), old: org ? nameOf(org) : '', missing: !!e.missing, id: e.id, state: e.state };
+      const chg = e.orgId && e.orgId !== e.id;
+      const cur = lookup(list, e.id), org = chg ? lookup(list, e.orgId) : null;
+      return { name: cur ? nameOf(cur) : (e.id ? '?' : '–'), full: cur && (cur.longName || [cur.firstName, cur.lastName].filter(Boolean).join(' ')), old: org ? nameOf(org) : '', missing: !!e.missing, id: e.id, state: e.state };
     });
     const is = (p.is || []).map((x) => String(x).toUpperCase());
     const subj = get('SUBJECT', d.faecher, (x) => x.name);
@@ -139,7 +140,7 @@
       day: String(p.startDateTime).slice(0, 10), from: hhmm(String(p.startDateTime).slice(11)), to: hhmm(String(p.endDateTime).slice(11)),
       subj, teach: get('TEACHER', d.lehrer, (x) => x.name || x.lastName || ''), room: get('ROOM', d.raeume, (x) => x.name), klasse: get('CLASS', d.klassen, (x) => x.name),
       fach, cancelled: is.some((x) => x.includes('CANCEL')), exam: is.some((x) => x.includes('EXAM')) || !!p.exam,
-      subst: is.some((x) => x.includes('SUBST')) || els.some((e) => e.orgId), roomChange: els.some((e) => e.type === 'ROOM' && e.orgId),
+      subst: is.some((x) => x.includes('SUBST')) || els.some((e) => e.orgId && e.orgId !== e.id), roomChange: els.some((e) => e.type === 'ROOM' && e.orgId && e.orgId !== e.id),
       additional: is.some((x) => x.includes('ADDITIONAL')), event: is.some((x) => x.includes('EVENT')),
       text: [p.text && p.text.lesson, p.text && p.text.substitution, p.text && p.text.info].filter(Boolean),
       color: p.backColor || (fach && fach.backColor) || '', is, raw: p,
