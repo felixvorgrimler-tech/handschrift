@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-09q';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-10a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -613,15 +613,15 @@
     }
 
     // Schwung nach dem Loslassen: v in Einheiten/ms, bremst gleichmäßig ab
-    fling(v) {
+    fling(v, vx = 0) {
       cancelAnimationFrame(this.flingRaf);
-      if (Math.abs(v) < 0.05) return;
+      if (Math.hypot(v, vx) < 0.05) return;
       let last = performance.now();
       const stepFn = (now) => {
         const dt = Math.min(40, now - last); last = now;
-        if (!this.scrollBy(v * dt, 0, false)) return;   // Rand erreicht
-        v *= Math.pow(0.996, dt);
-        if (Math.abs(v) > 0.02) this.flingRaf = requestAnimationFrame(stepFn);
+        if (!this.scrollBy(v * dt, vx * dt, false)) return;   // Rand erreicht
+        const f = Math.pow(0.996, dt); v *= f; vx *= f;
+        if (Math.hypot(v, vx) > 0.02) this.flingRaf = requestAnimationFrame(stepFn);
       };
       this.flingRaf = requestAnimationFrame(stepFn);
     }
@@ -887,10 +887,11 @@
       // Zoom-Fenster offen: im Rahmen ziehen verschiebt ihn
       if (this.opts.zoomBox && this.opts.zoomBox.hit(p)) { info.mode = 'zbox'; return; }
       // Lineal: mit dem Finger verschieben, am runden Griff drehen
-      if (this.ruler && !this.opts.fixedHeight && e.pointerType !== 'pen') {
+      if (this.ruler && !this.opts.fixedHeight && (e.pointerType !== 'pen' || tool === 'ruler')) {
         const hit = this.rulerHit(p);
         if (hit) { info.mode = hit; info.rulerStart = { ...this.ruler }; return; }
       }
+      if (tool === 'ruler' && !this.opts.fixedHeight) { info.mode = 'pan'; return; }   // nur Lineal gewählt: nichts zeichnen
       if (['text', 'textbox', 'sticky', 'table'].includes(tool) && !this.opts.fixedHeight) { info.mode = e.pointerType === 'touch' ? 'tap-or-pan' : 'tap'; return; }
       if (fingerPan) { info.mode = 'pan'; return; }
       if (tool === 'laser' && !this.opts.fixedHeight) {
@@ -906,10 +907,11 @@
         this.live = { id: uid(), pts: shapePoints('line', p, p), color: '#8fbce6', width: 16, sharp: true, tape: true };
         return;
       }
-      if (tool === 'ailasso' && !this.opts.fixedHeight) {
-        // KI-Lasso: Bereich umkreisen → Ausschnitt als Bild an Claude
+      if ((tool === 'ailasso' || tool === 'snip') && !this.opts.fixedHeight) {
+        // KI-Lasso: Bereich umkreisen → Ausschnitt als Bild an Claude; Ausschnitt-Werkzeug: → Zwischenablage
         if (this.sel) this.clearSelection();
         info.mode = 'ailasso';
+        info.snip = tool === 'snip';
         this.lassoAi = true;
         this.lassoPts = [p];
         return;
@@ -949,7 +951,8 @@
       info.mode = 'draw';
       const ink = this.opts.ink();
       const pr = (ev) => (ink.pressure === 'fixed' ? 0.6 : pressureOf(ev));
-      this.snapRuler = this.ruler && this.rulerEdgeDist(p) < 16 / this.userZoom + 6;
+      this.snapEdge = this.ruler ? this.rulerNearest(p) : null;
+      this.snapRuler = !!this.snapEdge && this.snapEdge.dist < 16 / this.userZoom + 6;
       if (this.snapRuler) { const q = this.rulerProject(p); p[0] = q[0]; p[1] = q[1]; }
       this.live = { id: uid(), pts: [[p[0], p[1], pr(e)]], color: ink.color, width: ink.width };
       if (ink.alpha) { this.live.alpha = ink.alpha; this.live.blend = 'multiply'; }
@@ -1009,34 +1012,115 @@
       const r = this.ruler, ca = Math.cos(r.a), sa = Math.sin(r.a);
       return { r, ca, sa, toLocal: (p) => [(p[0] - r.x) * ca + (p[1] - r.y) * sa, -(p[0] - r.x) * sa + (p[1] - r.y) * ca] };
     }
+    // Formen (lokale Koordinaten, u nach rechts, v nach unten): Umriss, Kanten zum Anlegen, Drehgriff
+    rulerShape() {
+      const r = this.ruler, key = (r.kind || 'lineal') + ':' + r.len + ':' + r.w;
+      if (this._rs && this._rs.key === key) return this._rs;
+      const L = r.len, w = r.w, seg = (a, b, ticks) => ({ a, b, ticks });
+      let sh;
+      if (r.kind === 'geodreieck') {
+        const S = Math.min(L, 560);
+        sh = { poly: [[0, 0], [S, 0], [S / 2, S / 2]], edges: [seg([0, 0], [S, 0], 'mitte'), seg([S, 0], [S / 2, S / 2], 'start'), seg([S / 2, S / 2], [0, 0], 'ende')], handle: [S / 2, S * 0.3], arc: { c: [S / 2, 0], R: S * 0.36 } };
+      } else if (r.kind === 'dreieck') {
+        const S = Math.min(L, 520), H = S * Math.tan(Math.PI / 6);
+        sh = { poly: [[0, 0], [S, 0], [0, H]], edges: [seg([0, 0], [S, 0], 'start'), seg([0, 0], [0, H], 'start'), seg([S, 0], [0, H], null)], handle: [S * 0.3, H * 0.3] };
+      } else if (r.kind === 'winkelmesser') {
+        const R = Math.min(L, 520) / 2, poly = [];
+        for (let i = 0; i <= 90; i++) { const t = (i / 90) * Math.PI; poly.push([R + R * Math.cos(t), R * Math.sin(t)]); }
+        sh = { poly: [[0, 0], [2 * R, 0], ...poly.slice(1, -1)], edges: [seg([0, 0], [2 * R, 0], 'mitte'), { c: [R, 0], R }], handle: [R, R * 0.55], prot: { c: [R, 0], R } };
+      } else {
+        sh = { poly: [[0, 0], [L, 0], [L, w], [0, w]], edges: [seg([0, 0], [L, 0], 'start'), seg([0, w], [L, w], null)], handle: [L - 16, w / 2] };
+      }
+      sh.key = key;
+      return (this._rs = sh);
+    }
     rulerHit(p) {
-      const { r, toLocal } = this.rulerFrame(), [u, v] = toLocal(p);
-      if (Math.hypot(u - r.len, v - r.w / 2) < 22) return 'ruler-rotate';
-      return u >= 0 && u <= r.len && v >= 0 && v <= r.w ? 'ruler-move' : null;
+      const { toLocal } = this.rulerFrame(), [u, v] = toLocal(p), sh = this.rulerShape();
+      if (Math.hypot(u - sh.handle[0], v - sh.handle[1]) < 22) return 'ruler-rotate';
+      let inside = false;   // Punkt im Umriss?
+      for (let i = 0, j = sh.poly.length - 1; i < sh.poly.length; j = i++) {
+        const [xi, yi] = sh.poly[i], [xj, yj] = sh.poly[j];
+        if ((yi > v) !== (yj > v) && u < ((xj - xi) * (v - yi)) / (yj - yi) + xi) inside = !inside;
+      }
+      return inside ? 'ruler-move' : null;
     }
-    rulerEdgeDist(p) {
-      const { r, toLocal } = this.rulerFrame(), [u, v] = toLocal(p);
-      return u < -10 || u > r.len + 10 ? Infinity : Math.abs(v);
+    // nächste Kante: Abstand und lokaler Lotpunkt (gerade Kanten etwas über die Enden hinaus, Bogen radial)
+    rulerNearest(p) {
+      const { toLocal } = this.rulerFrame(), q = toLocal(p), sh = this.rulerShape();
+      let best = null;
+      for (const e of sh.edges) {
+        let proj, t = 0.5;
+        if (e.c) {
+          const dx = q[0] - e.c[0], dy = q[1] - e.c[1], d = Math.hypot(dx, dy) || 1;
+          if (dy < -4) continue;   // nur der Halbkreis
+          proj = [e.c[0] + (dx / d) * e.R, e.c[1] + (dy / d) * e.R];
+        } else {
+          const ax = e.b[0] - e.a[0], ay = e.b[1] - e.a[1], l2 = ax * ax + ay * ay;
+          t = ((q[0] - e.a[0]) * ax + (q[1] - e.a[1]) * ay) / l2;
+          const over = 12 / Math.sqrt(l2);
+          if (t < -over || t > 1 + over) continue;
+          proj = [e.a[0] + t * ax, e.a[1] + t * ay];
+        }
+        const dist = Math.hypot(q[0] - proj[0], q[1] - proj[1]);
+        if (!best || dist < best.dist) best = { edge: e, dist };
+      }
+      return best;
     }
+    rulerEdgeDist(p) { const n = this.rulerNearest(p); return n ? n.dist : Infinity; }
     rulerProject(p) {
-      const { r, ca, sa, toLocal } = this.rulerFrame(), u = toLocal(p)[0];
-      return [r.x + u * ca, r.y + u * sa];
+      const { r, ca, sa, toLocal } = this.rulerFrame(), q = toLocal(p);
+      const e = (this.snapEdge && this.snapEdge.edge) || (this.rulerNearest(p) || {}).edge;
+      if (!e) return p;
+      let u, v;
+      if (e.c) {
+        const dx = q[0] - e.c[0], dy = Math.max(0, q[1] - e.c[1]), d = Math.hypot(dx, dy) || 1;
+        u = e.c[0] + (dx / d) * e.R; v = e.c[1] + (dy / d) * e.R;
+      } else {
+        const ax = e.b[0] - e.a[0], ay = e.b[1] - e.a[1], t = ((q[0] - e.a[0]) * ax + (q[1] - e.a[1]) * ay) / (ax * ax + ay * ay);
+        u = e.a[0] + t * ax; v = e.a[1] + t * ay;
+      }
+      return [r.x + u * ca - v * sa, r.y + u * sa + v * ca];
     }
     drawRuler(c, s) {
-      const r = this.ruler;
+      const r = this.ruler, sh = this.rulerShape();
       c.setTransform(s, 0, 0, s, -this.scrollX * s, -this.scrollY * s);
       c.save();
       c.translate(r.x, r.y); c.rotate(r.a);
       c.fillStyle = 'rgba(40, 44, 52, .55)';
-      c.fillRect(0, 0, r.len, r.w);
+      c.beginPath(); sh.poly.forEach(([u, v], i) => (i ? c.lineTo(u, v) : c.moveTo(u, v))); c.closePath(); c.fill();
       c.strokeStyle = 'rgba(255,255,255,.9)'; c.lineWidth = 1 / this.zoom * 1.2;
-      const cm = PAGE_W / 21;   // A4-Breite = 21 cm
-      for (let i = 0, u = 0; u <= r.len; i++, u = i * cm / 10) {
-        const len = i % 10 === 0 ? 14 : i % 5 === 0 ? 9 : 5;
-        c.beginPath(); c.moveTo(u, 0); c.lineTo(u, len); c.stroke();
+      c.stroke();
+      const mm = PAGE_W / 210;   // A4-Breite = 210 mm
+      c.fillStyle = 'rgba(255,255,255,.9)'; c.font = `${10 / this.zoom + 6}px system-ui, sans-serif`; c.textAlign = 'center';
+      for (const e of sh.edges) {
+        if (!e.ticks) continue;
+        const ax = e.b[0] - e.a[0], ay = e.b[1] - e.a[1], L = Math.hypot(ax, ay), ux = ax / L, uy = ay / L;
+        const nx = -uy, ny = ux;   // nach innen (Umriss ist so angelegt, dass links von der Kante innen ist)
+        const inward = (u, v) => { const cx = sh.poly.reduce((a, q) => a + q[0], 0) / sh.poly.length, cy = sh.poly.reduce((a, q) => a + q[1], 0) / sh.poly.length; return ((cx - u) * nx + (cy - v) * ny) > 0 ? 1 : -1; };
+        const sgn = inward(e.a[0], e.a[1]);
+        const from = e.ticks === 'mitte' ? -Math.floor(L / 2 / mm) : 0, to = e.ticks === 'mitte' ? Math.floor(L / 2 / mm) : Math.floor(L / mm);
+        const o = e.ticks === 'mitte' ? L / 2 : e.ticks === 'ende' ? L : 0, dir = e.ticks === 'ende' ? -1 : 1;
+        for (let i = from; i <= to; i++) {
+          const d = o + dir * i * mm;
+          if (d < 0 || d > L) continue;
+          const len = i % 10 === 0 ? 14 : i % 5 === 0 ? 9 : 5, x = e.a[0] + ux * d, y = e.a[1] + uy * d;
+          c.beginPath(); c.moveTo(x, y); c.lineTo(x + nx * sgn * len, y + ny * sgn * len); c.stroke();
+          if (i % 10 === 0 && i !== 0 && this.zoom > 0.6) c.fillText(String(Math.abs(i / 10)), x + nx * sgn * 22, y + ny * sgn * 22 + 4);
+        }
       }
-      c.fillStyle = 'rgba(255,255,255,.9)';
-      c.beginPath(); c.arc(r.len, r.w / 2, 9, 0, Math.PI * 2); c.fill();
+      const prot = sh.prot || sh.arc;
+      if (prot) {   // Winkelskala (Winkelmesser: am Rand, Geodreieck: kleiner Halbkreis innen)
+        const R = prot.R;
+        for (let g = 0; g <= 180; g++) {
+          const t = (g / 180) * Math.PI, ca = Math.cos(t), sa2 = Math.sin(t), len = g % 10 === 0 ? 12 : g % 5 === 0 ? 8 : (sh.prot ? 4 : 0);
+          if (!len) continue;
+          const x0 = prot.c[0] + ca * R, y0 = prot.c[1] + sa2 * R;
+          c.beginPath(); c.moveTo(x0, y0); c.lineTo(x0 - ca * len, y0 - sa2 * len); c.stroke();
+          if (g % 30 === 0 && this.zoom > 0.6) c.fillText(String(g), prot.c[0] + ca * (R - 24), prot.c[1] + sa2 * (R - 24) + 4);
+        }
+        c.beginPath(); c.arc(prot.c[0], prot.c[1], 3, 0, Math.PI * 2); c.fill();
+      }
+      c.beginPath(); c.arc(sh.handle[0], sh.handle[1], 9, 0, Math.PI * 2); c.fill();
       c.restore();
     }
 
@@ -1162,7 +1246,7 @@
           this.scrollBy(-dy / pans, -dx / pans);
           const now = performance.now();   // Geschwindigkeit der letzten 100 ms für den Schwung
           info.vel = (info.vel || []).filter((q) => now - q[0] < 100);
-          info.vel.push([now, -dy / pans]);
+          info.vel.push([now, -dy / pans, -dx / pans]);
         }
         return;
       }
@@ -1231,7 +1315,8 @@
       }
       if (info.mode === 'pan' && info.vel && !this.pointers.size) {
         const now = performance.now(), recent = info.vel.filter((q) => now - q[0] < 100);
-        if (recent.length > 1) this.fling(recent.reduce((a, q) => a + q[1], 0) / Math.max(16, now - recent[0][0]));
+        const span = Math.max(16, now - recent[0][0]);
+        if (recent.length > 1) this.fling(recent.reduce((a, q) => a + q[1], 0) / span, recent.reduce((a, q) => a + (q[2] || 0), 0) / span);
       }
       if ((info.mode === 'tap' || info.mode === 'tap-or-pan') && !cancel && this.opts.onTap) {
         this.opts.onTap(this.toUnits(e));
@@ -1253,6 +1338,7 @@
         const poly = this.lassoPts;
         this.lassoPts = null; this.lassoAi = false;
         this.render();
+        if (info.snip) { if (!cancel && poly && poly.length > 3 && this.opts.onSnip) this.opts.onSnip(poly, [e.clientX, e.clientY]); return; }
         if (!cancel && poly && poly.length && this.opts.onAiLasso) this.opts.onAiLasso(poly, [e.clientX, e.clientY]);   // kurzes Tippen: ganze Seite
         return;
       }
@@ -2398,8 +2484,10 @@
     state.color = p.color; state.width = p.width;
     const bar = $('penBar');
     const eraser = state.tool === 'eraser';
-    bar.hidden = !(PEN_TOOLS.includes(state.tool) || eraser) || !!state.penBarOff;
-    $('pbPen').hidden = eraser; $('pbEraser').hidden = !eraser;
+    const rulerOnly = state.tool === 'ruler';
+    bar.hidden = !(PEN_TOOLS.includes(state.tool) || eraser || rulerOnly) || !!state.penBarOff;
+    $('pbPen').hidden = eraser || rulerOnly; $('pbEraser').hidden = !eraser; $('pbRuler').hidden = !rulerOnly;
+    if (typeof syncRulerUi === 'function' && page) syncRulerUi();
     if (eraser) {
       const st = state.settings, mode = st.eraserMode || 'whole', size = st.eraserSize || 'm';
       $('pbEraser').querySelectorAll('[data-em]').forEach((b) => b.classList.toggle('on', b.dataset.em === mode));
@@ -2431,7 +2519,7 @@
   function placePenBar() {
     const bar = $('penBar');
     if (bar.hidden) return;
-    const btn = document.querySelector(`.tool[data-tool="${state.tool === 'eraser' ? 'eraser' : penKey()}"]`);
+    const btn = state.tool === 'ruler' ? $('btnRuler') : document.querySelector(`.tool[data-tool="${state.tool === 'eraser' ? 'eraser' : penKey()}"]`);
     const r = btn ? btn.getBoundingClientRect() : { left: 200, bottom: 60 };
     // linke Kante etwas links vom Stift-Knopf, direkt unter der Werkzeugleiste (wie Notewise)
     const pill = $('pillTools').getBoundingClientRect();
@@ -2477,8 +2565,31 @@
       const n = currentNote(), b = page.selBounds();
       const tagged = [...new Set(sel.filter((s) => s.gt).map((s) => s.gt[1]))];
       const typed = sel.filter((s) => s.type === 'text' && s.text).map((s) => s.text);
+      const hand = sel.filter((s) => !s.type && !s.gt && !s.alpha);
+      // Handschrift lesen: nur die ausgewählten Striche auf Weiß, an Claude (Heimserver) bzw. Google-Texterkennung
+      const recognize = !hand.length ? null : (async () => {
+        let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+        for (const s of hand) { const q = s.bounds || Ink.strokeBounds(s); bx0 = Math.min(bx0, q.x0); by0 = Math.min(by0, q.y0); bx1 = Math.max(bx1, q.x1); by1 = Math.max(by1, q.y1); }
+        const pad = 12, k = Math.min(3, 1400 / Math.max(bx1 - bx0 + 2 * pad, by1 - by0 + 2 * pad));
+        const cv = document.createElement('canvas');
+        cv.width = Math.round((bx1 - bx0 + 2 * pad) * k); cv.height = Math.round((by1 - by0 + 2 * pad) * k);
+        const c = cv.getContext('2d');
+        c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+        c.translate((pad - bx0) * k, (pad - by0) * k);
+        for (const s of hand) Ink.drawStroke(c, { ...s, color: '#000' }, k);
+        const b64 = cv.toDataURL('image/jpeg', 0.92).split(',')[1];
+        const bridge = await bridgeConf();
+        if (bridge) {
+          const r = await bridgeAsk(bridge, { image: b64, prompt: 'Auf dem Bild steht eine handschriftliche Hausaufgabe eines Schülers (deutsch). '
+            + 'Schreib genau ab, was dort steht, als eine kurze Zeile, z. B. „S. 208 Nr. 5“ oder „AB fertig bis Freitag“. Seitenzahlen, Nummern, Buchstaben '
+            + 'und Wochentage genau übernehmen. Antworte NUR mit diesem Text, ohne Anführungszeichen und ohne Erklärung.' });
+          return String(r.text || '').trim().replace(/^[„"']|[“"']$/g, '').split('\n')[0].trim();
+        }
+        if (Backup.hasToken()) return (await Backup.ocrImage(await (await fetch('data:image/jpeg;base64,' + b64)).blob(), 'ha.jpg')).replace(/\s+/g, ' ').trim();
+        throw new Error('Zum Erkennen bitte den Heimserver eintragen (Einstellungen → Claude fragen)');
+      })();
       page.clearSelection();
-      Schule.fromNote({ text: [...tagged, ...typed].join(' '), noteId: n.id, page: Math.max(0, pageOf(b.y0)),
+      Schule.fromNote({ text: [...tagged, ...typed].join(' '), recognize, noteId: n.id, page: Math.max(0, pageOf(b.y0)),
         words: [n.title, ...folderPath(n.folder).map((f) => f.name)],
         rect: [Math.round(b.x0), Math.round(b.y0), Math.round(b.x1), Math.round(b.y1)] });
       return;
@@ -3107,6 +3218,24 @@
     return { note: state.noteId, x0, y0, x1, y1, k, pw: cv.width, ph: cv.height, cv, jpeg: cv.toDataURL('image/jpeg', 0.9).split(',')[1], thumb: t.toDataURL('image/jpeg', 0.8) };
   }
 
+  // Ausschnitt: umkreister Bereich mit Hintergrund (Arbeitsblatt, PDF, Bild) und Geschriebenem → Zwischenablage als Bild;
+  // in der App mit langem Tippen → „Einfügen“ wieder einsetzbar (z. B. zum Nachzeichnen)
+  async function snipDone(poly, client) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    if (x1 - x0 < 8 || y1 - y0 < 8) return;
+    const k = Math.min(3, 2400 / Math.max(x1 - x0, y1 - y0));
+    const cv = await renderRegion(x0, y0, x1, y1, k, poly);
+    const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+    let sys = false;
+    try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); sys = true; } catch (e) { console.warn('Zwischenablage', e); }
+    // auch in der App: als Bild-Objekt in der eigenen Zwischenablage
+    const key = uid();
+    await Store.set('img:' + key, blob);
+    imgCache.set(key, await createImageBitmap(blob));
+    state.clipboard = [{ id: uid(), type: 'image', key, width: 1, pts: [[x0, y0, 0], [x1, y1, 0]] }];
+    showStatus(sys ? 'Ausschnitt kopiert – in einer anderen App einfügen oder hier lange tippen → Einfügen' : 'Ausschnitt kopiert – hier lange tippen → Einfügen', 3500);
+  }
   async function aiLassoDone(poly, client) {
     // nur getippt statt umkreist → die ganze Seite unter dem Finger
     let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
@@ -3623,13 +3752,33 @@
     zwApply(true);
   }
 
+  // Lineal-Knopf: an → Lineal erscheint und ist allein gewählt (nichts zeichnet, der Pfeil zeigt die Formen);
+  // ein Stift dazu wählen → am Lineal entlang zeichnen; nochmal auf den Knopf → Lineal allein wählen bzw. weg
   function toggleRuler() {
-    if (page.ruler) page.ruler = null;
-    else {
-      const vis = page.visibleHeight() / page.zoom, visW = page.canvas.clientWidth / page.zoom;
-      page.ruler = { x: page.scrollX + visW * 0.15, y: page.scrollY + vis * 0.45, a: 0, len: Math.min(700, visW * 0.7), w: 60 };
+    if (page.ruler && state.tool === 'ruler') {
+      page.ruler = null;
+      setTool(state.lastPen || 'ball');
+    } else {
+      if (!page.ruler) {
+        const vis = page.visibleHeight() / page.zoom, visW = page.canvas.clientWidth / page.zoom;
+        page.ruler = { x: page.scrollX + visW * 0.15, y: page.scrollY + vis * 0.45, a: 0, len: Math.min(700, visW * 0.7), w: 60, kind: state.settings.rulerKind || 'lineal' };
+      }
+      setTool('ruler');
     }
+    syncRulerUi();
+    page.present();
+  }
+  function syncRulerUi() {
     $('btnRuler').classList.toggle('active', !!page.ruler);
+    $('btnRuler').classList.toggle('tool-on', state.tool === 'ruler');
+    const k = (page.ruler && page.ruler.kind) || state.settings.rulerKind || 'lineal';
+    document.querySelectorAll('#pbRuler [data-rk]').forEach((b) => b.classList.toggle('on', b.dataset.rk === k));
+  }
+  function setRulerKind(k) {
+    state.settings.rulerKind = k;
+    saveSettings && saveSettings();
+    if (page.ruler) { page.ruler.kind = k; page._rs = null; }
+    syncRulerUi();
     page.present();
   }
 
@@ -4916,6 +5065,7 @@
       onSelectionMenu: (at) => selectionMenu(at),
       onLassoTap: (p, client) => lassoTap(p, client),
       onAiLasso: (poly, client) => aiLassoDone(poly, client),
+      onSnip: (poly, client) => snipDone(poly, client),
       onStroke: (s) => { pushAction({ type: 'add', strokes: [s] }); examMarkerStroke(s); },
       onPenButton: (code) => penButton(code),
       onPullPage: () => addPage(),
@@ -5001,8 +5151,9 @@
       $('btnRead').classList.toggle('active', state.readOnly);
       showStatus(state.readOnly ? 'Lesemodus: nur ansehen' : 'Bearbeiten', 1500);
     };
+    document.querySelectorAll('#pbRuler [data-rk]').forEach((b) => { b.onclick = () => setRulerKind(b.dataset.rk); });
     $('btnCollapse').onclick = () => {
-      if (!PEN_TOOLS.includes(state.tool) && state.tool !== 'eraser') { showStatus('Die Leiste gibt es bei Stift, Textmarker und Radierer', 2000); return; }
+      if (!PEN_TOOLS.includes(state.tool) && state.tool !== 'eraser' && state.tool !== 'ruler') { showStatus('Die Leiste gibt es bei Stift, Textmarker, Radierer und Lineal', 2000); return; }
       state.penBarOff = !state.penBarOff; syncPenUi();
     };
     $('btnMore').onclick = () => moreMenu($('btnMore'));

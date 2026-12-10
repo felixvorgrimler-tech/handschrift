@@ -71,23 +71,20 @@
     <button id="btnRedo" class="tb" title="Wiederholen"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
     <button id="btnFinger" class="tb toggle" title="Mit dem Finger schreiben"><svg viewBox="0 0 24 24"><path d="M9 11V5a1.5 1.5 0 0 1 3 0v5"/><path d="M12 10V8.5a1.5 1.5 0 0 1 3 0V11"/><path d="M15 10.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1a6 6 0 0 1-4.6-2.2L4 15.5a1.5 1.5 0 0 1 2.3-1.9L9 16"/></svg></button>
     <span class="sep"></span>
+    <div id="toolScroll">
     <button data-tool="lasso" class="tb tool" title="Lasso"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="10" rx="8" ry="6" stroke-dasharray="3 2.5"/><path d="M7 15c-2 2-1 5 2 5"/></svg></button>
+    <button data-tool="snip" class="tb tool" title="Ausschnitt: Bereich umkreisen (auch Arbeitsblatt/Hintergrund) → als Bild in die Zwischenablage"><svg viewBox="0 0 24 24"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><circle cx="12" cy="12" r="3.2"/></svg></button>
     <button data-tool="ailasso" class="tb tool" title="KI-Lasso: Bereich umkreisen und an Claude schicken (einmal auf die Seite tippen = ganze Seite)"><svg viewBox="0 0 24 24"><ellipse cx="11" cy="11" rx="7.5" ry="5.5" stroke-dasharray="3 2.5"/><path d="M6.5 15.5c-2 2-1 4.5 1.5 4.5"/><path d="M18.5 2.5v4M16.5 4.5h4" class="hl"/></svg></button>
     <button data-tool="ball" class="tb tool active" title="Stift (nochmal tippen: Farbe und Stärke)"><svg viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 0 1 3 3L8.5 18z"/><path d="M14 6.5l3 3"/></svg></button>
     <button data-tool="marker" class="tb tool" title="Textmarker (nochmal tippen: Farbe und Stärke)"><svg viewBox="0 0 24 24"><path d="M6 17l2-6 8-8 4 4-8 8z"/><path d="M4 21h9" class="hl"/></svg></button>
     <button data-tool="eraser" class="tb tool" title="Radierer"><svg viewBox="0 0 24 24"><path d="M8 20h12"/><path d="M5.5 15.5l9-9a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L12 19H8.5z"/></svg></button>
     <button data-tool="tape" class="tb tool" title="Klebeband: verdeckt Text zum Lernen, antippen deckt auf"><svg viewBox="0 0 24 24"><path d="M3 16L16 3l5 5L8 21z"/><path d="M7 12l5 5M10 9l5 5"/></svg></button>
-    <button data-tool="shape" class="tb tool" title="Formen (nochmal tippen: Form wählen)"><svg viewBox="0 0 24 24"><circle cx="8.5" cy="8.5" r="4.5"/><path d="M12 21l4.5-8 4.5 8z"/></svg></button>
-    <label class="tb" title="Bild oder PDF einfügen"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg>
-      <input id="insertFile" type="file" accept="image/*,application/pdf,.pdf" hidden></label>
     <button data-tool="textbox" class="tb tool" title="Textfeld"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M8 8h8M12 8v9"/></svg></button>
-    <button data-tool="sticky" class="tb tool" title="Haftnotiz"><svg viewBox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5V14l-6 6H5.5A1.5 1.5 0 0 1 4 18.5z"/><path d="M14 20v-4.5a1.5 1.5 0 0 1 1.5-1.5H20"/></svg></button>
-    <button data-tool="table" class="tb tool" title="Tabelle"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10M15 9.5v10"/></svg></button>
     <button id="btnRuler" class="tb toggle" title="Lineal"><svg viewBox="0 0 24 24"><path d="M3 16L16 3l5 5L8 21z"/><path d="M7 12l2 2M10 9l2 2M13 6l2 2"/></svg></button>
     <button id="btnZoomWin" class="tb toggle" title="Zoom-Fenster: unten vergrößert schreiben"><svg viewBox="0 0 24 24"><rect x="3" y="3.5" width="18" height="17" rx="2.5"/><path d="M3 13h18"/><rect x="7" y="6" width="6" height="4" rx=".8" class="hl"/><path d="M6 17c1.5-1.5 2.5 1 4 0s2-1.5 3.5-.2"/></svg></button>
     <button data-tool="laser" class="tb tool" title="Laserpointer"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></button>
     <button id="btnMic" class="tb toggle" title="Sprachaufnahme"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
-    <button data-tool="text" class="tb tool" title="Text in deiner Handschrift"><svg viewBox="0 0 24 24"><path d="M4 6h9M8.5 6v12"/><path d="M14 17c2-1 3-5 4.5-5s-.5 5 1.5 5" /></svg></button>
+    </div>
     <span class="sep"></span>
     <button id="btnCollapse" class="tb" title="Stiftleiste ein-/ausblenden"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
   </div>
@@ -97,6 +94,7 @@
     <button id="btnMore" class="tb" title="Mehr"><svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.3" class="dot"/><circle cx="12" cy="12" r="1.3" class="dot"/><circle cx="18" cy="12" r="1.3" class="dot"/></svg></button>
   </div>
   <!-- über „Mehr“ erreichbar -->
+  <input id="insertFile" type="file" accept="image/*,application/pdf,.pdf" hidden>
   <span id="noteTitle" hidden>Notiz</span>
   <button id="btnClaude" hidden></button>
   <button id="btnHand" hidden></button>
@@ -106,6 +104,11 @@
 
 <!-- Leiste unter der Werkzeugleiste, solange Stift oder Textmarker aktiv ist (wie Notewise) -->
 <div id="penBar" hidden>
+  <div id="pbRuler" class="pbgrp" hidden>
+    <span class="pseg">
+      <button data-rk="lineal">Lineal</button><button data-rk="geodreieck">Geodreieck</button><button data-rk="dreieck">Dreieck 30°/60°</button><button data-rk="winkelmesser">Winkelmesser</button>
+    </span>
+  </div>
   <div id="pbPen" class="pbgrp">
   <button class="pb" id="pbLine" title="Linientyp: Freihand"><svg viewBox="0 0 24 24"><path d="M4 19c4 0 4-14 8-14s4 14 8 14"/></svg></button>
   <span class="sep"></span>

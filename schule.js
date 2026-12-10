@@ -362,7 +362,7 @@
     };
   }
   // Dialog: neue oder bestehende Hausaufgabe (from = Vorgaben, z. B. aus einer Notiz)
-  async function editHomework(from) {
+  async function editHomework(from, recognize) {
     await ensureSubjects();
     const isNew = !from.id;
     const h = isNew ? { id: 'ha-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), erstellt: Date.now(), ...from } : from;
@@ -414,6 +414,16 @@
     };
     s.querySelector('#haText').oninput = autoDate;
     if (isNew) autoDate();
+    if (recognize) {   // Handschrift wird gelesen: Feld füllt sich, sobald der Text da ist
+      const ta = s.querySelector('#haText'), due = s.querySelector('#haDue');
+      ta.placeholder = 'Handschrift wird gelesen …'; due.textContent = 'Handschrift wird gelesen …';
+      recognize.then((t) => {
+        if (!t) { due.textContent = 'Nichts erkannt – bitte eintippen.'; return; }
+        if (!ta.value.trim()) ta.value = t;
+        autoDate();
+        if (!due.textContent) due.textContent = 'Erkannt – bitte kurz prüfen.';
+      }, (e) => { due.textContent = 'Konnte die Handschrift nicht lesen: ' + e.message; ta.placeholder = 'z. B. S. 56 Nr. 4 a–c'; });
+    }
     setTimeout(() => s.querySelector('#haText').focus(), 50);
   }
 
@@ -775,9 +785,9 @@ Für jede Klausur: datum als JJJJ-MM-TT, fach (wie im Plan, ausgeschrieben wenn 
   }
 
   // Hausaufgabe aus der Notiz heraus (Auswahlmenü): Text vorschlagen, Fach aus Titel/Ordner raten
-  async function fromNote({ text, noteId, page, words, rect }) {
+  async function fromNote({ text, noteId, page, words, rect, recognize }) {
     await ensureSubjects();
-    editHomework({ text: text || '', notiz: noteId, seite: page, raten: words, rect, quelle: 'notiz' });
+    editHomework({ text: text || '', notiz: noteId, seite: page, raten: words, rect, quelle: 'notiz' }, text ? null : recognize);
   }
   // vom System in der Handschrift gefunden (Texterkennung): ohne Rückfrage eintragen, in der Notiz markieren
   async function addDetected({ text, noteId, page, words }) {
