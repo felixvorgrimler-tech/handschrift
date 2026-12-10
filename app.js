@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-10e';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-10f';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2749,29 +2749,24 @@
     if (!items.length) return;
     popMenu({ getBoundingClientRect: () => ({ left: client[0], bottom: client[1] }) }, items);
   }
-  // Bild zuschneiden: das ganze Original wird gezeigt, der Rahmen wählt den sichtbaren Teil (auch wieder größer möglich)
-  function cropImage(it) {
-    selectionMenu(null);
-    const before = { ...it, pts: it.pts.map((q) => q.slice()) };
-    const c0 = it.crop || [0, 0, 1, 1];
-    const [a, b] = it.pts, w = b[0] - a[0], h = b[1] - a[1];
-    const fw = w / (c0[2] - c0[0]), fh = h / (c0[3] - c0[1]);
-    const full = [a[0] - c0[0] * fw, a[1] - c0[1] * fh, a[0] - c0[0] * fw + fw, a[1] - c0[1] * fh + fh];
-    let r = [a[0], a[1], b[0], b[1]];   // Rahmen in Einheiten
-    // Original komplett zeigen, solange zugeschnitten wird
-    it.crop = null; it.pts = [[full[0], full[1], 0], [full[2], full[3], 0]]; it.bounds = Ink.strokeBounds(it);
-    page.sel = null; page.dropTiles(); page.render(true);
+  // Rahmen mit Griffen verstellen (Bild zuschneiden, Ausschnitt nachbessern). r in Einheiten, full = Grenze oder null.
+  // done(r) bei „OK“, done(null) bei „Abbrechen“.
+  function rectEditor(r, full, okLabel, done, onReset) {
     const ui = $('cropUi'), box = $('cropBox');
+    r = r.slice();
     const place = () => {
       const p0 = page.toClient(r[0], r[1]), p1 = page.toClient(r[2], r[3]);
       Object.assign(box.style, { left: p0[0] + 'px', top: p0[1] + 'px', width: (p1[0] - p0[0]) + 'px', height: (p1[1] - p0[1]) + 'px' });
-      // Knöpfe nicht über das Bild legen: liegt es unten, kommen sie nach oben
+      // Knöpfe nicht über den Rahmen legen: liegt er unten, kommen sie nach oben
       const low = p1[1] > window.innerHeight - 100;
       Object.assign($('cropBar').style, low ? { top: '80px', bottom: 'auto' } : { top: 'auto', bottom: '24px' });
     };
+    $('cropOk').textContent = okLabel;
+    $('cropReset').hidden = !onReset;
     ui.hidden = false; place();
     let drag = null;
     const min = 12 / page.zoom;
+    const lim = full || [-Infinity, -Infinity, Infinity, Infinity];
     box.onpointerdown = (e) => {
       e.preventDefault(); e.stopPropagation();
       try { box.setPointerCapture(e.pointerId); } catch (_) { /* egal */ }
@@ -2781,24 +2776,42 @@
       if (!drag) return;
       const dx = (e.clientX - drag.x) / page.zoom, dy = (e.clientY - drag.y) / page.zoom, q = drag.r0.slice(), h = drag.h;
       if (h === 'move') {
-        const mx = Math.max(full[0] - q[0], Math.min(full[2] - q[2], dx)), my = Math.max(full[1] - q[1], Math.min(full[3] - q[3], dy));
+        const mx = Math.max(lim[0] - q[0], Math.min(lim[2] - q[2], dx)), my = Math.max(lim[1] - q[1], Math.min(lim[3] - q[3], dy));
         q[0] += mx; q[2] += mx; q[1] += my; q[3] += my;
       } else {
-        if (h.includes('w')) q[0] = Math.max(full[0], Math.min(q[2] - min, q[0] + dx));
-        if (h.includes('e')) q[2] = Math.min(full[2], Math.max(q[0] + min, q[2] + dx));
-        if (h.includes('n')) q[1] = Math.max(full[1], Math.min(q[3] - min, q[1] + dy));
-        if (h.includes('s')) q[3] = Math.min(full[3], Math.max(q[1] + min, q[3] + dy));
+        if (h.includes('w')) q[0] = Math.max(lim[0], Math.min(q[2] - min, q[0] + dx));
+        if (h.includes('e')) q[2] = Math.min(lim[2], Math.max(q[0] + min, q[2] + dx));
+        if (h.includes('n')) q[1] = Math.max(lim[1], Math.min(q[3] - min, q[1] + dy));
+        if (h.includes('s')) q[3] = Math.min(lim[3], Math.max(q[1] + min, q[3] + dy));
       }
       r = q; place();
     };
     box.onpointerup = box.onpointercancel = () => { drag = null; };
-    const close = (apply) => {
+    const close = (ok) => {
       ui.hidden = true; box.onpointerdown = box.onpointermove = box.onpointerup = box.onpointercancel = null;
-      if (apply) {
+      done(ok ? r : null);
+    };
+    $('cropOk').onclick = () => close(true);
+    $('cropCancel').onclick = () => close(false);
+    $('cropReset').onclick = () => { r = onReset(); place(); };
+  }
+
+  // Bild zuschneiden: das ganze Original wird gezeigt, der Rahmen wählt den sichtbaren Teil (auch wieder größer möglich)
+  function cropImage(it) {
+    selectionMenu(null);
+    const before = { ...it, pts: it.pts.map((q) => q.slice()) };
+    const c0 = it.crop || [0, 0, 1, 1];
+    const [a, b] = it.pts, w = b[0] - a[0], h = b[1] - a[1];
+    const fw = w / (c0[2] - c0[0]), fh = h / (c0[3] - c0[1]);
+    const full = [a[0] - c0[0] * fw, a[1] - c0[1] * fh, a[0] - c0[0] * fw + fw, a[1] - c0[1] * fh + fh];
+    // Original komplett zeigen, solange zugeschnitten wird
+    it.crop = null; it.pts = [[full[0], full[1], 0], [full[2], full[3], 0]]; it.bounds = Ink.strokeBounds(it);
+    page.sel = null; page.dropTiles(); page.render(true);
+    rectEditor([a[0], a[1], b[0], b[1]], full, 'Fertig', (r) => {
+      if (r) {
         const fwid = full[2] - full[0], fhei = full[3] - full[1];
         const cr = [(r[0] - full[0]) / fwid, (r[1] - full[1]) / fhei, (r[2] - full[0]) / fwid, (r[3] - full[1]) / fhei];
-        it.crop = cr[0] < 0.001 && cr[1] < 0.001 && cr[2] > 0.999 && cr[3] > 0.999 ? null : cr;
-        if (!it.crop) delete it.crop;
+        if (cr[0] < 0.001 && cr[1] < 0.001 && cr[2] > 0.999 && cr[3] > 0.999) delete it.crop; else it.crop = cr;
         it.pts = [[r[0], r[1], 0], [r[2], r[3], 0]];
         it.bounds = Ink.strokeBounds(it);
         pushAction({ type: 'replace', before: [before], after: [{ ...it, pts: it.pts.map((q) => q.slice()) }] });
@@ -2811,10 +2824,7 @@
       page.render(true);
       const bb = page.selBounds();
       selectionMenu(page.toClient(bb.x0, bb.y1));
-    };
-    $('cropOk').onclick = () => close(true);
-    $('cropCancel').onclick = () => close(false);
-    $('cropReset').onclick = () => { r = full.slice(); place(); };
+    }, () => full.slice());
   }
 
   function pasteOwn(p) {
@@ -5209,7 +5219,13 @@
       canLongPress: (type) => type !== 'pen' || !!(state.clipboard && state.clipboard.length) || !!state.sysClip,
       onLongPress: (p, client) => pasteAt(p, client, true),
       onAiLasso: (poly, client) => aiLassoDone(poly, client),
-      onSnip: (poly, client) => snipDone(poly, client),
+      // Ausschnitt: nach dem Loslassen bleibt der Rahmen verstellbar, erst „Kopieren“ kopiert
+      onSnip: (poly) => {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+        if (x1 - x0 < 8 || y1 - y0 < 8) return;
+        rectEditor([x0, y0, x1, y1], null, 'Kopieren', (r) => { if (r) snipDone([[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]]); });
+      },
       onStroke: (s) => { pushAction({ type: 'add', strokes: [s] }); examMarkerStroke(s); },
       onPenButton: (code) => penButton(code),
       onPullPage: () => addPage(),
