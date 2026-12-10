@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-10c';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-10d';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2560,7 +2560,10 @@
     // linke Kante etwas links vom Stift-Knopf, direkt unter der Werkzeugleiste (wie Notewise)
     const pill = $('pillTools').getBoundingClientRect();
     if (!pill.height) return;   // Werkzeugleiste gerade unsichtbar (Bibliothek): später beim Öffnen der Notiz
-    bar.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - bar.offsetWidth - 8, r.left - 6))) + 'px';
+    // mittig unter der Werkzeugleiste (nicht am Knopf ausgerichtet, sonst klebt sie oft schief am Rand)
+    void r;
+    const mid = (pill.left + pill.right) / 2;
+    bar.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - bar.offsetWidth - 8, mid - bar.offsetWidth / 2))) + 'px';
     bar.style.top = Math.round(pill.bottom + 6) + 'px';
   }
   function drawPenPreview() {
