@@ -387,7 +387,10 @@
     const [a, b] = it.pts;
     if (it.type === 'image') {
       const img = Ink.imageHook && Ink.imageHook(it.key);
-      if (img) ctx.drawImage(img, a[0] * scale, a[1] * scale, (b[0] - a[0]) * scale, (b[1] - a[1]) * scale);
+      const c = it.crop;   // zugeschnitten: [u0, v0, u1, v1] als Anteile des Originalbilds
+      if (img && c) ctx.drawImage(img, c[0] * img.width, c[1] * img.height, (c[2] - c[0]) * img.width, (c[3] - c[1]) * img.height,
+        a[0] * scale, a[1] * scale, (b[0] - a[0]) * scale, (b[1] - a[1]) * scale);
+      else if (img) ctx.drawImage(img, a[0] * scale, a[1] * scale, (b[0] - a[0]) * scale, (b[1] - a[1]) * scale);
       else { ctx.fillStyle = '#eef0f3'; ctx.fillRect(a[0] * scale, a[1] * scale, (b[0] - a[0]) * scale, (b[1] - a[1]) * scale); }
       return;
     }

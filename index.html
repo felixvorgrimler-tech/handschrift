@@ -259,10 +259,15 @@
 <div id="tbScale" class="tb-h" hidden title="Größe ziehen"></div>
 
 <!-- Menü an der Lasso-Auswahl -->
+<div id="cropUi" hidden>
+  <div id="cropBox"><i data-h="nw"></i><i data-h="n"></i><i data-h="ne"></i><i data-h="e"></i><i data-h="se"></i><i data-h="s"></i><i data-h="sw"></i><i data-h="w"></i></div>
+  <div id="cropBar"><button id="cropReset">Original</button><button id="cropCancel">Abbrechen</button><button id="cropOk" class="accent">Fertig</button></div>
+</div>
 <div id="selMenu" hidden>
   <button data-act="hand" class="accent" hidden>✍ In Handschrift</button>
   <button data-act="homework" title="Als Hausaufgabe eintragen">📚 Hausaufgabe</button>
   <button data-act="retext" class="accent" hidden title="Geschriebenen Text durch neuen ersetzen (in deiner Handschrift)">✎ Text ändern</button>
+  <button data-act="crop" hidden title="Bild zuschneiden">✂ Zuschneiden</button>
   <button data-act="cut">Ausschneiden</button>
   <button data-act="copy">Kopieren</button>
   <button data-act="dup">Duplizieren</button>

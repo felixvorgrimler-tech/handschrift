@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-10d';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-10e';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -2588,6 +2588,11 @@
     if (play) { play.hidden = !audio; play.onclick = () => audio && playAudio(audio); }
     m.querySelector('[data-act="hand"]').hidden = !selected().some((s) => s.type === 'text' && s.text);
     m.querySelector('[data-act="retext"]').hidden = !selected().some((s) => !s.type);
+    // nur ein Bild ausgewählt: Zuschneiden statt Farben/Strichstärke
+    const sel = selected(), oneImg = sel.length === 1 && sel[0].type === 'image', ink = sel.some((s) => !s.type);
+    m.querySelector('[data-act="crop"]').hidden = !oneImg;
+    m.querySelectorAll('[data-act="color"], [data-act="thin"], [data-act="thick"]').forEach((b) => { b.hidden = !ink; });
+    m.querySelector('[data-act="homework"]').hidden = oneImg;
     m.hidden = false;
     m.style.left = Math.max(8, Math.min(window.innerWidth - m.offsetWidth - 8, at[0])) + 'px';
     m.style.top = Math.max(60, Math.min(window.innerHeight - m.offsetHeight - 8, at[1] + 14)) + 'px';
@@ -2600,6 +2605,7 @@
     if (!sel.length) return;
     if (act === 'hand') { page.clearSelection(); textToHand(sel.filter((s) => s.type === 'text' && s.text)); return; }
     if (act === 'retext') { retext(sel); return; }
+    if (act === 'crop') { const it = sel.find((s) => s.type === 'image'); if (it) cropImage(it); return; }
     if (act === 'homework') {
       const n = currentNote(), b = page.selBounds();
       const tagged = [...new Set(sel.filter((s) => s.gt).map((s) => s.gt[1]))];
@@ -2743,6 +2749,74 @@
     if (!items.length) return;
     popMenu({ getBoundingClientRect: () => ({ left: client[0], bottom: client[1] }) }, items);
   }
+  // Bild zuschneiden: das ganze Original wird gezeigt, der Rahmen wählt den sichtbaren Teil (auch wieder größer möglich)
+  function cropImage(it) {
+    selectionMenu(null);
+    const before = { ...it, pts: it.pts.map((q) => q.slice()) };
+    const c0 = it.crop || [0, 0, 1, 1];
+    const [a, b] = it.pts, w = b[0] - a[0], h = b[1] - a[1];
+    const fw = w / (c0[2] - c0[0]), fh = h / (c0[3] - c0[1]);
+    const full = [a[0] - c0[0] * fw, a[1] - c0[1] * fh, a[0] - c0[0] * fw + fw, a[1] - c0[1] * fh + fh];
+    let r = [a[0], a[1], b[0], b[1]];   // Rahmen in Einheiten
+    // Original komplett zeigen, solange zugeschnitten wird
+    it.crop = null; it.pts = [[full[0], full[1], 0], [full[2], full[3], 0]]; it.bounds = Ink.strokeBounds(it);
+    page.sel = null; page.dropTiles(); page.render(true);
+    const ui = $('cropUi'), box = $('cropBox');
+    const place = () => {
+      const p0 = page.toClient(r[0], r[1]), p1 = page.toClient(r[2], r[3]);
+      Object.assign(box.style, { left: p0[0] + 'px', top: p0[1] + 'px', width: (p1[0] - p0[0]) + 'px', height: (p1[1] - p0[1]) + 'px' });
+      // Knöpfe nicht über das Bild legen: liegt es unten, kommen sie nach oben
+      const low = p1[1] > window.innerHeight - 100;
+      Object.assign($('cropBar').style, low ? { top: '80px', bottom: 'auto' } : { top: 'auto', bottom: '24px' });
+    };
+    ui.hidden = false; place();
+    let drag = null;
+    const min = 12 / page.zoom;
+    box.onpointerdown = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      try { box.setPointerCapture(e.pointerId); } catch (_) { /* egal */ }
+      drag = { h: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY, r0: r.slice() };
+    };
+    box.onpointermove = (e) => {
+      if (!drag) return;
+      const dx = (e.clientX - drag.x) / page.zoom, dy = (e.clientY - drag.y) / page.zoom, q = drag.r0.slice(), h = drag.h;
+      if (h === 'move') {
+        const mx = Math.max(full[0] - q[0], Math.min(full[2] - q[2], dx)), my = Math.max(full[1] - q[1], Math.min(full[3] - q[3], dy));
+        q[0] += mx; q[2] += mx; q[1] += my; q[3] += my;
+      } else {
+        if (h.includes('w')) q[0] = Math.max(full[0], Math.min(q[2] - min, q[0] + dx));
+        if (h.includes('e')) q[2] = Math.min(full[2], Math.max(q[0] + min, q[2] + dx));
+        if (h.includes('n')) q[1] = Math.max(full[1], Math.min(q[3] - min, q[1] + dy));
+        if (h.includes('s')) q[3] = Math.min(full[3], Math.max(q[1] + min, q[3] + dy));
+      }
+      r = q; place();
+    };
+    box.onpointerup = box.onpointercancel = () => { drag = null; };
+    const close = (apply) => {
+      ui.hidden = true; box.onpointerdown = box.onpointermove = box.onpointerup = box.onpointercancel = null;
+      if (apply) {
+        const fwid = full[2] - full[0], fhei = full[3] - full[1];
+        const cr = [(r[0] - full[0]) / fwid, (r[1] - full[1]) / fhei, (r[2] - full[0]) / fwid, (r[3] - full[1]) / fhei];
+        it.crop = cr[0] < 0.001 && cr[1] < 0.001 && cr[2] > 0.999 && cr[3] > 0.999 ? null : cr;
+        if (!it.crop) delete it.crop;
+        it.pts = [[r[0], r[1], 0], [r[2], r[3], 0]];
+        it.bounds = Ink.strokeBounds(it);
+        pushAction({ type: 'replace', before: [before], after: [{ ...it, pts: it.pts.map((q) => q.slice()) }] });
+      } else {
+        Object.assign(it, before); if (!before.crop) delete it.crop;
+        it.bounds = Ink.strokeBounds(it);
+      }
+      page.dropTiles();
+      page.sel = new Set([it.id]);
+      page.render(true);
+      const bb = page.selBounds();
+      selectionMenu(page.toClient(bb.x0, bb.y1));
+    };
+    $('cropOk').onclick = () => close(true);
+    $('cropCancel').onclick = () => close(false);
+    $('cropReset').onclick = () => { r = full.slice(); place(); };
+  }
+
   function pasteOwn(p) {
     let x0 = Infinity, y0 = Infinity;
     for (const s of state.clipboard) for (const q of s.pts) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); }
