@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-10a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-10b';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -529,7 +529,10 @@
         const list = only || (pages ? this.strokeIndex().by.get(p) : this.strokes);
         if (!list || !list.length) continue;
         if (pages) { c.save(); c.beginPath(); c.rect(left - 100, pTop(p), right - left + 200, pH(p)); c.clip(); }
-        for (const st2 of list) {
+        // Textmarker zuerst (unter der Schrift, wie in Notewise): die Schrift bleibt immer voll sichtbar
+        const isMark = (q) => !q.type && !q.tape && q.alpha > 0 && q.alpha < 1;
+        const ordered = list.some(isMark) ? [...list.filter(isMark), ...list.filter((q) => !isMark(q))] : list;
+        for (const st2 of ordered) {
           const bb = st2.bounds || (st2.bounds = Ink.strokeBounds(st2));
           const m = st2.type ? 40 : 10 + (st2.width || 2.2) * 1.5;
           if (bb.y1 + m < top || bb.y0 - m > bottom || bb.x1 + m < left || bb.x0 - m > right) continue;
@@ -603,6 +606,8 @@
     addToTiles(st2) {
       if (!this.tiles || !this.tiles.size) return;
       const bb = st2.bounds || (st2.bounds = Ink.strokeBounds(st2));
+      // Textmarker gehört unter die Schrift: betroffene Kacheln neu aufbauen statt obendrauf malen
+      if (!st2.type && !st2.tape && st2.alpha > 0 && st2.alpha < 1) { this.dropTiles(bb); return; }
       const m = st2.type ? 40 : 10 + (st2.width || 2.2) * 1.5;
       for (const t of this.tiles.values()) {
         if (bb.x1 + m < t.x0 || bb.x0 - m > t.x0 + t.w || bb.y1 + m < t.y0 || bb.y0 - m > t.y0 + t.w) continue;

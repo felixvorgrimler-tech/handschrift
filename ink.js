@@ -429,8 +429,6 @@
     ctx.strokeStyle = ctx.fillStyle = stroke.color || '#1b2a4a';
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    // breite Striche ohne Angabe sind Textmarker (z. B. aus Notewise übernommen): durchscheinend wie neue
-    if (stroke.alpha == null && !stroke.tape && !stroke.sharp && (stroke.width || 0) >= 7) stroke = { ...stroke, alpha: 0.38, blend: 'multiply' };
     if ((stroke.alpha != null && stroke.alpha < 1 || stroke.sharp) && pts.length > 1) {
       // durchscheinend (Textmarker) oder Form/gerade Linie: als ein Pfad mit fester Breite, ohne Glättung
       // (sonst werden Überlappungen der Teilstücke dunkler bzw. Ecken abgerundet)
