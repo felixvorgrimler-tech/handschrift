@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-10b';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-10c';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -867,6 +867,21 @@
       const info = { id: e.pointerId, type: e.pointerType, start: p, last: p, lastClient: [e.clientX, e.clientY], mode: null, moved: 0 };
       cancelAnimationFrame(this.flingRaf);   // Finger auflegen stoppt den Schwung
       this.pointers.set(e.pointerId, info);
+      // lange an einer Stelle drücken (Finger oder Stift): Einfügen anbieten
+      clearTimeout(this.lpTimer);
+      if (!this.opts.fixedHeight && this.opts.onLongPress && this.pointers.size === 1 && (!this.opts.canLongPress || this.opts.canLongPress(e.pointerType))) {
+        info.lpStart = [e.clientX, e.clientY];
+        this.lpTimer = setTimeout(() => {
+          if (this.pointers.get(e.pointerId) !== info || this.pointers.size !== 1 || !info.lpStart) return;
+          if (!['draw', 'tap', 'tap-or-pan', 'pan', 'lasso', 'ailasso', 'snip', null].includes(info.mode)) return;
+          clearTimeout(this.holdTimer);
+          this.live = null; this.lassoPts = null; this.lassoAi = false;
+          info.mode = 'none';
+          this.present();
+          if (navigator.vibrate) try { navigator.vibrate(15); } catch (_) { /* egal */ }
+          this.opts.onLongPress(p, info.lpStart);
+        }, 600);
+      }
       const touches = [...this.pointers.values()].filter((q) => q.type === 'touch');
       if (touches.length >= 2) {
         // zwei Finger: zoomen und verschieben (wie in Notewise), angefangenen Strich verwerfen
@@ -917,6 +932,7 @@
         if (this.sel) this.clearSelection();
         info.mode = 'ailasso';
         info.snip = tool === 'snip';
+        if (info.snip) { info.mode = 'snip'; this.lassoPts = [p, p, p, p]; return; }   // Ausschnitt: Rechteck aufziehen
         this.lassoAi = true;
         this.lassoPts = [p];
         return;
@@ -1215,6 +1231,7 @@
     move(e) {
       const info = this.pointers.get(e.pointerId);
       if (!info) return;
+      if (info.lpStart && Math.hypot(e.clientX - info.lpStart[0], e.clientY - info.lpStart[1]) > 10) { info.lpStart = null; clearTimeout(this.lpTimer); }
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       const list = evs.length ? evs : [e];
       if (info.mode === 'pinch') {
@@ -1270,6 +1287,12 @@
         this.schedulePresent();
         return;
       }
+      if (info.mode === 'snip') {
+        const [a, b] = info.start, [x, y] = this.toUnits(e);
+        this.lassoPts = [[a, b], [x, b], [x, y], [a, y]];
+        this.schedulePresent();
+        return;
+      }
       if (info.mode === 'lasso' || info.mode === 'ailasso') {
         for (const ev of list) this.lassoPts.push(this.toUnits(ev));
         this.schedulePresent();
@@ -1308,6 +1331,7 @@
     }
 
     up(e, cancel) {
+      clearTimeout(this.lpTimer);
       const info = this.pointers.get(e.pointerId);
       this.pointers.delete(e.pointerId);
       if (!info) return;
@@ -1339,6 +1363,13 @@
         return;
       }
       if (info.mode === 'ruler-move' || info.mode === 'ruler-rotate' || info.mode === 'none') return;
+      if (info.mode === 'snip') {
+        const poly = this.lassoPts;
+        this.lassoPts = null;
+        this.render();
+        if (!cancel && poly && this.opts.onSnip) this.opts.onSnip(poly, [e.clientX, e.clientY]);
+        return;
+      }
       if (info.mode === 'ailasso') {
         const poly = this.lassoPts;
         this.lassoPts = null; this.lassoAi = false;
@@ -2677,22 +2708,49 @@
     if (added.length) afterGlyphs(added); else page.render();
   }
 
-  function pasteAt(p, client) {
-    if (!state.clipboard || !state.clipboard.length) return;
-    popMenu({ getBoundingClientRect: () => ({ left: client[0], bottom: client[1] }) }, [
-      ['Einfügen', () => {
-        let x0 = Infinity, y0 = Infinity;
-        for (const s of state.clipboard) for (const q of s.pts) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); }
-        const copies = state.clipboard.map((s) => copyStroke(s, p[0] - x0, p[1] - y0));
-        copies.forEach((s) => { s.bounds = Ink.strokeBounds(s); });
-        page.strokes.push(...copies);
-        pushAction({ type: 'add', strokes: copies });
-        page.sel = new Set(copies.map((s) => s.id));
-        page.render();
-        const b = page.selBounds();
-        selectionMenu(page.toClient(b.x0, b.y1));
-      }],
-    ]);
+  // Bild aus der System-Zwischenablage (z. B. Ausschnitt oder Bild aus einer anderen App) an der Stelle p einsetzen
+  async function pasteSystemImage(p) {
+    let blob = null;
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const t = item.types.find((x) => x.startsWith('image/'));
+        if (t) { blob = await item.getType(t); break; }
+      }
+    } catch (e) { console.warn('Zwischenablage', e); }
+    if (!blob) { showStatus('In der Zwischenablage ist kein Bild (oder der Zugriff wurde nicht erlaubt)', 3500); return; }
+    const bmp = await createImageBitmap(blob);
+    const key = uid();
+    await Store.set('img:' + key, blob);
+    imgCache.set(key, bmp);
+    const visW = page.canvas.clientWidth / page.zoom;
+    const w = Math.min(bmp.width / 2, visW * 0.8, 600), h = w * bmp.height / bmp.width;
+    const it = { id: uid(), type: 'image', key, width: 1, pts: [[p[0], p[1], 0], [p[0] + w, p[1] + h, 0]] };
+    it.bounds = Ink.strokeBounds(it);
+    page.strokes.push(it);
+    pushAction({ type: 'add', strokes: [it] });
+    page.sel = new Set([it.id]);
+    page.render();
+    selectionMenu(page.toClient(p[0], p[1] + h));
+  }
+  function pasteAt(p, client, long) {
+    const own = state.clipboard && state.clipboard.length;
+    const items = [];
+    if (own) items.push(['Einfügen', () => pasteOwn(p)]);
+    if (long && navigator.clipboard && navigator.clipboard.read) items.push([own ? 'Bild aus der Zwischenablage einfügen' : 'Einfügen (Bild aus der Zwischenablage)', () => pasteSystemImage(p)]);
+    if (!items.length) return;
+    popMenu({ getBoundingClientRect: () => ({ left: client[0], bottom: client[1] }) }, items);
+  }
+  function pasteOwn(p) {
+    let x0 = Infinity, y0 = Infinity;
+    for (const s of state.clipboard) for (const q of s.pts) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); }
+    const copies = state.clipboard.map((s) => copyStroke(s, p[0] - x0, p[1] - y0));
+    copies.forEach((s) => { s.bounds = Ink.strokeBounds(s); });
+    page.strokes.push(...copies);
+    pushAction({ type: 'add', strokes: copies });
+    page.sel = new Set(copies.map((s) => s.id));
+    page.render();
+    const b = page.selBounds();
+    selectionMenu(page.toClient(b.x0, b.y1));
   }
 
 
@@ -3239,6 +3297,7 @@
     await Store.set('img:' + key, blob);
     imgCache.set(key, await createImageBitmap(blob));
     state.clipboard = [{ id: uid(), type: 'image', key, width: 1, pts: [[x0, y0, 0], [x1, y1, 0]] }];
+    state.sysClip = sys;
     showStatus(sys ? 'Ausschnitt kopiert – in einer anderen App einfügen oder hier lange tippen → Einfügen' : 'Ausschnitt kopiert – hier lange tippen → Einfügen', 3500);
   }
   async function aiLassoDone(poly, client) {
@@ -5069,6 +5128,9 @@
       onReplace: (before, after) => pushAction({ type: 'replace', before, after }),
       onSelectionMenu: (at) => selectionMenu(at),
       onLassoTap: (p, client) => lassoTap(p, client),
+      // Finger: immer (malt nicht); Stift: nur wenn etwas zum Einfügen da ist (sonst stört es beim Punkte-Setzen)
+      canLongPress: (type) => type !== 'pen' || !!(state.clipboard && state.clipboard.length) || !!state.sysClip,
+      onLongPress: (p, client) => pasteAt(p, client, true),
       onAiLasso: (poly, client) => aiLassoDone(poly, client),
       onSnip: (poly, client) => snipDone(poly, client),
       onStroke: (s) => { pushAction({ type: 'add', strokes: [s] }); examMarkerStroke(s); },
