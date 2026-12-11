@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-11d';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-11e';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -5740,11 +5740,31 @@
       }, 300);
     };
     if (mode === 'panel') {
+      for (let i = 0; i < 40 && !window.innerHeight; i++) await new Promise((r) => setTimeout(r, 50));   // WebView noch ohne Größe
       $('library').style.visibility = 'hidden';
       document.body.classList.add('native-panel');
       if (arg === 'plan' || arg === 'ha' || arg === 'kal' || arg === 'abs') Schule.open(arg);
       else if (arg === 'hand') $('btnHand').click();
       else if (arg === 'practice') openPractice();
+      else if (arg === 'hafrom' || arg === 'exams') {
+        // Auftrag aus der App (Auswahl → Hausaufgabe, KI-Lasso → Klausuren); Daten liegen unter „nativeArg“
+        const d = (await Store.get('nativeArg')) || {};
+        await Store.del('nativeArg');
+        if (arg === 'hafrom') {
+          const recognize = !d.image ? null : (async () => {
+            const b = await bridgeConf();
+            if (!b) throw new Error('Zum Erkennen bitte den Heimserver eintragen (Einstellungen → Claude fragen)');
+            const r = await bridgeAsk(b, { image: d.image, prompt: 'Auf dem Bild steht eine handschriftliche Hausaufgabe eines Schülers (deutsch). '
+              + 'Schreib genau ab, was dort steht, als eine kurze Zeile, z. B. „S. 208 Nr. 5“ oder „AB fertig bis Freitag“. Seitenzahlen, Nummern, Buchstaben '
+              + 'und Wochentage genau übernehmen. Antworte NUR mit diesem Text, ohne Anführungszeichen und ohne Erklärung.' });
+            return String(r.text || '').trim().replace(/^[„"']|[“"']$/g, '').split('\n')[0].trim();
+          })();
+          await Schule.fromNote({ text: d.text || '', recognize, noteId: d.noteId, page: d.page || 0, words: d.words || [], rect: d.rect });
+        } else {
+          Schule.open('kal');
+          Schule.recognizeExams({ image: d.image, noteId: d.noteId, page: d.page || 0, words: d.words || [] });
+        }
+      }
       else $('btnSettings').click();
       setTimeout(() => watch(() => !document.querySelector('.modal:not([hidden])')), 600);
     } else if (mode === 'note') {
@@ -5752,6 +5772,21 @@
       setTimeout(() => watch(() => !$('library').hidden), 600);
     }
     window.NativeAPI = {
+      // tägliche Sicherung in Google Drive, angestoßen von der App: Anmeldung nur über den Heimserver (kein Google-Fenster)
+      async backup(force) {
+        try {
+          const st = Backup.state();
+          if (!force && st.last && Date.now() - st.last < 20 * 3600e3) return window.NativeDone({ ok: true, skipped: 'heute schon gesichert' });
+          if (!force && !Backup.onWifi()) return window.NativeDone({ ok: true, skipped: 'kein WLAN' });
+          const b = await bridgeConf();
+          if (!b) return window.NativeDone({ ok: false, error: 'Kein Heimserver eingetragen' });
+          const r = await bridgeFetch(b, '/google/token', { headers: { Authorization: 'Bearer ' + b.key } });
+          if (!r.ok) return window.NativeDone({ ok: false, error: 'Google ist auf dem Heimserver nicht verbunden (Einstellungen → Sicherung)' });
+          if (!st.auto) await Backup.configure({ auto: true });
+          await Backup.run(false);
+          window.NativeDone({ ok: true, last: Backup.state().last || 0 });
+        } catch (e) { window.NativeDone({ ok: false, error: String(e && e.message || e) }); }
+      },
       async save() { try { if (state.noteId) await saveNow(); } catch (e) { /* egal */ } window.NativeDone({ closed: true }); },
       // Text in Handschrift an Stelle (x, y) der Notiz schreiben, speichern; Antwort: Anzahl neuer Striche
       async write(noteId, text, x, y) {

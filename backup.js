@@ -278,10 +278,23 @@
   }
 
   // ---- automatisch: einmal am Tag im WLAN; Google verlangt für das Anmeldefenster eine Berührung, daher beim nächsten Tippen ----
-  let armed = false;
+  let armed = false, bridgeFail = 0;
   function maybeAuto() {
-    if (armed || busy || !st.auto || !clientId() || !st.last) return;   // erst nach der ersten Sicherung von Hand
+    if (global.NativeStore) return;   // in der Android-App stößt die App die Sicherung selbst an (NativeAPI.backup)
+    if (armed || busy || !st.auto || !st.last) return;   // erst nach der ersten Sicherung von Hand
     if (Date.now() - st.last < DAY || !onWifi()) return;
+    // dauerhaft über den Heimserver verbunden: ohne Google-Fenster und ohne Berührung sichern
+    if (typeof ui.bridgeToken === 'function' && Date.now() - bridgeFail > 3600e3) {
+      armed = true;
+      const fail = () => { armed = false; bridgeFail = Date.now(); maybeAuto(); };
+      Promise.resolve().then(() => ui.bridgeToken()).then((r) => {
+        if (!r || !r.access_token) return fail();
+        token = r.access_token; tokenUntil = Date.now() + (+r.expires_in || 3600) * 1000; granted = r.scope || granted; armed = false;
+        run(false).catch((e) => { console.warn('Sicherung', e); ui.status('Sicherung heute nicht möglich: ' + e.message, 4000); st.last = Date.now() - DAY + 3600e3; saveState(); });
+      }, fail);
+      return;
+    }
+    if (!clientId()) return;
     if (standalone()) {   // installierte App: kurz zu Google und zurück, nur wenn gerade keine Notiz offen ist
       if (token && Date.now() < tokenUntil - 60000) { run(false).catch(() => {}); return; }
       if (!ui.idle || ui.idle()) { busy = true; ui.flush().then(() => redirectForToken('auto', false)); }

@@ -666,3 +666,5 @@ body.zoomwin #stage { bottom: max(36vh, 180px); }
 
 /* eingebettet in die Android-App: nur das Fenster zeigen */
 body.native-panel > *:not(.modal):not(#status) { visibility: hidden; }
+/* in der App: Höhe nicht über 100vh (die WebView kennt beim Laden ihre Höhe noch nicht → Fenster fiel auf 0 zusammen) */
+body.native-panel .school-box { position: fixed; top: 12px; bottom: 12px; left: 12px; right: 12px; width: auto; max-width: 1200px; margin: 0 auto; max-height: none; }
