@@ -78,12 +78,12 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-11a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-11b';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
   // ---------------- Speicher (IndexedDB, Rückfall: Arbeitsspeicher) ----------------
-  const Store = (() => {
+  const Store = window.NativeKV || (() => {
     const mem = new Map();
     let dbp = null;
     function open() {
@@ -5596,7 +5596,8 @@
     $('setLine').onchange = () => { state.settings.lineSpacing = +$('setLine').value; saveSettings(); };
     $('setFinger').onchange = () => { state.settings.finger = $('setFinger').checked; saveSettings(); };
     // Sicherung in Google Drive
-    Backup.init({ kalender: () => Schule.syncCalendar(true), status: showStatus, flush: async () => { if (state.noteId && saveTimer) await saveNow(); }, idle: () => !state.noteId, done: () => { renderBackupInfo(); if (typeof renderLibrary === 'function') renderLibrary(); indexHandwriting(); } }).then(renderBackupInfo);
+    Backup.init({ kalender: () => Schule.syncCalendar(true), status: showStatus,
+      bridgeToken: async () => { const b = await bridgeConf(); if (!b) return null; const r = await bridgeFetch(b, '/google/token', { headers: { Authorization: 'Bearer ' + b.key } }); return r.ok ? r.json() : null; }, flush: async () => { if (state.noteId && saveTimer) await saveNow(); }, idle: () => !state.noteId, done: () => { renderBackupInfo(); if (typeof renderLibrary === 'function') renderLibrary(); indexHandwriting(); } }).then(renderBackupInfo);
     $('bkNow').onclick = async () => {
       try { await Backup.run(true); } catch (e) { console.error(e); showStatus('Sicherung fehlgeschlagen: ' + e.message, 6000); }
       renderBackupInfo();
@@ -5691,6 +5692,7 @@
       setTimeout(() => engine.init().catch((e) => console.error(e)), 500);
     }
 
+    if (window.NativeMode) { await nativeStart(); return; }
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
       navigator.serviceWorker.register('sw.js').catch(() => {});
       // Die Kopfzeilen für mehrere Kerne (siehe sw.js) gelten erst, wenn der Offline-Speicher die Seite
@@ -5706,6 +5708,47 @@
       }
     }
     window.__app = { state, page, pad, engine, fill: { lassoImage, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, gpad: () => gpad, lassoTap, selAction, aiLassoDone, indexHandwriting, renderNotePageJpeg, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
+  }
+
+  // ---------------- eingebettet in die Android-App ----------------
+  // panel: einen Bereich öffnen (plan, ha, kal, hand, practice, settings); zu → zurück zur App
+  // note: Notiz im Web-Editor öffnen (alle Funktionen der Web-App); zurück in die Bibliothek → zurück zur App
+  // service: unsichtbar, für Aufträge der App (Text in Handschrift schreiben)
+  async function nativeStart() {
+    document.body.classList.add('native');
+    const mode = window.NativeMode, arg = window.NativeArg;
+    const watch = (closed) => {
+      let gone = 0;
+      const t = setInterval(() => {
+        if (closed()) { if (++gone >= 2) { clearInterval(t); saveNow(); setTimeout(() => window.NativeDone({ closed: true }), 150); } } else gone = 0;
+      }, 300);
+    };
+    if (mode === 'panel') {
+      $('library').style.visibility = 'hidden';
+      if (arg === 'plan' || arg === 'ha' || arg === 'kal' || arg === 'abs') Schule.open(arg);
+      else if (arg === 'hand') $('btnHand').click();
+      else if (arg === 'practice') openPractice();
+      else $('btnSettings').click();
+      setTimeout(() => watch(() => !document.querySelector('.modal:not([hidden])')), 600);
+    } else if (mode === 'note') {
+      await openNote(arg);
+      setTimeout(() => watch(() => !$('library').hidden), 600);
+    }
+    window.NativeAPI = {
+      // Text in Handschrift an Stelle (x, y) der Notiz schreiben, speichern; Antwort: Anzahl neuer Striche
+      async write(noteId, text, x, y) {
+        try {
+          await loadLibrary();   // die App hat inzwischen evtl. Notizen geändert: immer frisch lesen
+          state.noteId = null;   // alten Stand hier nicht zurückspeichern
+          await openNote(noteId);
+          const before = page.strokes.length;
+          await writeText(text, snapToLine([x, y]));
+          await saveNow();
+          window.NativeDone({ ok: true, added: page.strokes.length - before });
+        } catch (e) { window.NativeDone({ ok: false, error: String(e && e.message || e) }); }
+      },
+    };
+    window.NativeDone({ ready: true });
   }
 
   init();

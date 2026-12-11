@@ -528,6 +528,8 @@ Für jede Klausur: datum als JJJJ-MM-TT, fach (wie im Plan, ausgeschrieben wenn 
     finally { recognizing = false; }
   }
 
+  // gleiche Klausur = gleicher Tag, gleiches Fach, gleiche Art (unabhängig davon, wie oft sie erkannt wurde)
+  const examKey = (k) => [k.datum, String(k.fach || '').toLowerCase().replace(/[^a-z0-9äöüß]/g, ''), String(k.art || 'Klausur').toLowerCase()].join('|');
   // ---- Google Kalender: Klausuren mit Erinnerungen 1 Woche, 2 Tage, 1 Tag vorher ----
   function gEvent(k) {
     const timed = !!k.von;
@@ -538,6 +540,7 @@ Für jede Klausur: datum als JJJJ-MM-TT, fach (wie im Plan, ausgeschrieben wenn 
       description: [k.stunden && `${k.stunden}. Stunde`, k.notiz, 'Eingetragen von der Handschrift-App'].filter(Boolean).join('\n'),
       colorId: '11',
       reminders: { useDefault: false, overrides: rem },
+      extendedProperties: { private: { hsApp: '1', hsKey: examKey(k) } },
     };
     if (timed) {
       const end = k.bis || (() => { const m = toMin(k.von) + 90; return pad(Math.floor(m / 60)) + ':' + pad(m % 60); })();
@@ -556,6 +559,36 @@ Für jede Klausur: datum als JJJJ-MM-TT, fach (wie im Plan, ausgeschrieben wenn 
     try {
       await loadExams();
       let n = 0;
+      // doppelte Klausuren in der App: nur eine behalten
+      const seen = new Map();
+      for (const k of exams) {
+        if (k.geloescht) continue;
+        const key = examKey(k), first = seen.get(key);
+        if (!first) { seen.set(key, k); continue; }
+        if (!first.gcalId && k.gcalId) { first.gcalId = k.gcalId; first.gcalSig = ''; }
+        k.geloescht = true; k.gcalId = ''; await saveExam(k); await saveExam(first);
+      }
+      // alle Termine der App im Kalender holen (neue mit Kennung, ältere am Beschreibungstext erkennen)
+      const evs = new Map();
+      for (const q of ['?privateExtendedProperty=' + encodeURIComponent('hsApp=1'), '?q=' + encodeURIComponent('Eingetragen von der Handschrift-App')]) {
+        try {
+          const r = await H.calendar('GET', q + '&maxResults=2500&singleEvents=true&timeMin=' + encodeURIComponent(new Date(Date.now() - 400 * 864e5).toISOString()));
+          for (const ev of (r && r.items) || []) if (ev.status !== 'cancelled') evs.set(ev.id, ev);
+        } catch (e) { /* ohne Liste wie bisher weiter */ }
+      }
+      const evDay = (ev) => (ev.start && (ev.start.date || String(ev.start.dateTime || '').slice(0, 10))) || '';
+      const evKey = (ev) => (ev.extendedProperties && ev.extendedProperties.private && ev.extendedProperties.private.hsKey) || '';
+      const used = new Set();
+      for (const k of exams) {
+        if (k.geloescht) continue;
+        const key = examKey(k), title = examTitle(k);
+        const mine = [...evs.values()].filter((ev) => !used.has(ev.id) && (evKey(ev) === key || (!evKey(ev) && evDay(ev) === k.datum && String(ev.summary || '').startsWith(title))));
+        if (!mine.length) continue;
+        const keep = mine.find((ev) => ev.id === k.gcalId) || mine[0];
+        used.add(keep.id);
+        if (k.gcalId !== keep.id) { k.gcalId = keep.id; k.gcalSig = ''; await saveExam(k); }
+        for (const ev of mine) if (ev !== keep) { await H.calendar('DELETE', '/' + encodeURIComponent(ev.id)); evs.delete(ev.id); n++; }
+      }
       for (const k of exams) {
         if (k.geloescht) {
           if (k.gcalId) { await H.calendar('DELETE', '/' + encodeURIComponent(k.gcalId)); k.gcalId = ''; await saveExam(k); n++; }

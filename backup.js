@@ -19,9 +19,11 @@
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   }));
   const req = (q) => new Promise((res, rej) => { q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
-  const kvGet = async (k) => req((await db()).transaction('kv').objectStore('kv').get(k));
-  const kvKeys = async (prefix) => req((await db()).transaction('kv').objectStore('kv').getAllKeys(IDBKeyRange.bound(prefix, prefix + '￿')));
+  const NKV = global.NativeKV;   // in der Android-App: deren Speicher statt IndexedDB
+  const kvGet = async (k) => (NKV ? NKV.get(k) : req((await db()).transaction('kv').objectStore('kv').get(k)));
+  const kvKeys = async (prefix) => (NKV ? NKV.keys(prefix) : req((await db()).transaction('kv').objectStore('kv').getAllKeys(IDBKeyRange.bound(prefix, prefix + '￿'))));
   async function kvSetMany(entries) {
+    if (NKV) return NKV.setMany(entries);
     const d = await db();
     await new Promise((res, rej) => {
       const tx = d.transaction('kv', 'readwrite'), os = tx.objectStore('kv');
@@ -79,6 +81,13 @@
 
   async function getToken(interactive, action) {
     if (token && Date.now() < tokenUntil - 60000) return token;
+    // dauerhafte Anmeldung über den Heimserver (dort liegt der Refresh-Token): kein Google-Fenster mehr
+    if (typeof ui.bridgeToken === 'function') {
+      try {
+        const r = await ui.bridgeToken();
+        if (r && r.access_token) { token = r.access_token; tokenUntil = Date.now() + (+r.expires_in || 3600) * 1000; granted = r.scope || granted; return token; }
+      } catch (e) { /* Heimserver nicht erreichbar: wie bisher bei Google anmelden */ }
+    }
     if (!clientId()) throw new Error('Noch keine Google-Client-ID eingetragen');
     if (standalone()) return redirectForToken(action || 'run', interactive);
     await loadGis();

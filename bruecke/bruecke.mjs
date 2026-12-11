@@ -15,11 +15,12 @@ import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as Schule from './schule.mjs';
+import * as Extra from './extra.mjs';
 
 const PORT = +(process.env.BRUECKE_PORT || 8787);
 const CLAUDE = process.env.CLAUDE_BIN || 'claude';
 const MODEL = process.env.CLAUDE_MODEL || '';
-const ORIGINS = (process.env.BRUECKE_ORIGINS || 'https://felixvorgrimler-tech.github.io,http://localhost:8766,http://localhost:8767')
+const ORIGINS = (process.env.BRUECKE_ORIGINS || 'https://felixvorgrimler-tech.github.io,https://appassets.androidplatform.net,http://localhost:8766,http://localhost:8767')
   .split(',').map((s) => s.trim()).filter(Boolean);
 const CONF = join(homedir(), '.config', 'handschrift-bruecke');
 const TIMEOUT_MS = 240_000;
@@ -35,6 +36,7 @@ async function secret() {
 }
 const KEY = await secret();
 Schule.start(CONF, KEY);
+Extra.start(CONF);
 
 const FILL_SCHEMA = {
   type: 'object',
@@ -75,11 +77,25 @@ const KLAUSUR_SCHEMA = {
   required: ['klausuren'],
 };
 
+const SKIZZE_SCHEMA = {
+  type: 'object',
+  properties: {
+    linien: { type: 'array', items: { type: 'array', items: { type: 'array', items: { type: 'number' } } } },
+    texte: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' } }, required: ['text', 'x', 'y'] } },
+  },
+  required: ['linien'],
+};
+const FOTO_SCHEMA = {
+  type: 'object',
+  properties: { bild: { type: 'string' }, quelle: { type: 'string' }, titel: { type: 'string' } },
+  required: ['bild'],
+};
+
 // Claude Code im Druckmodus ausführen → { result, structured }
-function runClaude(prompt, { cwd, schema, system }) {
+function runClaude(prompt, { cwd, schema, system, tools = 'Read', turns = 4 }) {
   return new Promise((resolve, reject) => {
     const args = ['-p', '--output-format', 'json', '--no-session-persistence', '--restricted', '--strict-mcp-config',
-      '--tools', 'Read', '--allowedTools', 'Read', '--max-turns', '4'];
+      '--tools', tools, '--allowedTools', tools, '--max-turns', String(turns)];
     if (MODEL) args.push('--model', MODEL);
     if (schema) args.push('--json-schema', JSON.stringify(schema));
     if (system) args.push('--append-system-prompt', system);
@@ -130,6 +146,30 @@ async function handle(req) {
       if (!data || !Array.isArray(data.eintraege)) return { erklaerung: result || '(keine Antwort)', eintraege: [] };
       return data;
     }
+    if (req.mode === 'grafik') {   // saubere Grafik als SVG (die App macht daraus ein Bild)
+      const { result } = await runClaude(see + req.prompt + '\n\nZeichne dazu eine klare, beschriftete Grafik/Skizze als SVG (viewBox, weißer Hintergrund, schwarze bzw. wenige Farben, Schrift sans-serif, '
+        + 'Beschriftungen auf Deutsch). Antworte NUR mit dem SVG-Code, ohne Erklärung.', { cwd: dir, system: req.system });
+      const m = /<svg[\s\S]*<\/svg>/i.exec(result);
+      return m ? { svg: m[0] } : { text: result, error: 'Keine Grafik erhalten' };
+    }
+    if (req.mode === 'skizze') {   // Skizze als Striche (in der App als Handschrift veränderbar)
+      const { result, structured } = await runClaude(see + req.prompt + '\n\nZeichne dazu eine einfache Skizze als Linienzüge in einem Feld 0..1000 × 0..1000 (y nach unten). '
+        + 'Jeder Linienzug ist eine Liste von Punkten [x,y]; Kurven mit vielen Punkten. Beschriftungen als eigene Texte mit Position.', { cwd: dir, system: req.system, schema: SKIZZE_SCHEMA });
+      const data = structured || jsonFrom(result);
+      return data && Array.isArray(data.linien) ? data : { linien: [], texte: [], error: 'Keine Skizze erhalten' };
+    }
+    if (req.mode === 'foto') {   // echtes Foto aus dem Netz (frei nutzbar, z. B. Wikimedia Commons)
+      const { result, structured } = await runClaude(req.prompt + '\n\nSuche im Internet ein passendes, echtes Foto (am liebsten von Wikimedia Commons, frei nutzbar). '
+        + 'Gib die direkte Bild-Adresse (endet meist auf .jpg/.png) und die Quelle an.', { cwd: dir, system: req.system, schema: FOTO_SCHEMA, tools: 'WebSearch,WebFetch', turns: 10 });
+      const data = structured || jsonFrom(result) || {};
+      if (!data.bild) return { error: 'Kein Foto gefunden', text: result };
+      const r = await fetch(data.bild, { headers: { 'User-Agent': 'Handschrift-Bruecke/1.0' }, redirect: 'follow' });
+      const type = r.headers.get('content-type') || '';
+      if (!r.ok || !type.startsWith('image/')) return { error: 'Foto ließ sich nicht laden (' + r.status + ')', quelle: data.quelle };
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length > 12e6) return { error: 'Foto zu groß' };
+      return { image: buf.toString('base64'), type, quelle: data.quelle || data.bild, titel: data.titel || '' };
+    }
     const { result } = await runClaude(see + req.prompt, { cwd: dir, system: req.system });
     return { text: result };
   } finally {
@@ -161,8 +201,22 @@ const server = http.createServer(async (req, res) => {
     const { code, ...rest } = out;
     return send(code || 200, code ? rest : out);
   }
+  if (req.method === 'GET' && req.url.startsWith('/google/callback')) {   // Rückkehr von Google (geprüft über state)
+    const msg = await Extra.googleCallback(new URL(req.url, 'http://x')).catch((e) => e.message);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end(`<!doctype html><meta name=viewport content="width=device-width"><body style="font:18px sans-serif;padding:24px">${msg ? 'Fehler: ' + msg.replace(/</g, '&lt;') : '✓ Google ist jetzt dauerhaft verbunden. Du kannst zur Handschrift-App zurück.'}</body>`);
+  }
   if (!okKey(req.headers.authorization)) return send(401, { error: 'Falscher Schlüssel' });
-  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true, schule: true });
+  {
+    const readJson = async () => { let b = ''; for await (const c of req) { b += c; if (b.length > 1e5) throw new Error('Zu groß'); } return b ? JSON.parse(b) : {}; };
+    const reply = (out) => { const { code, ...rest } = out; return send(code || (out.error ? 400 : 200), rest); };
+    try {
+      if (req.method === 'POST' && req.url === '/youtube') return reply(await Extra.youtube((await readJson()).url));
+      if (req.method === 'POST' && req.url === '/google/start') return reply(await Extra.googleStart(await readJson()));
+      if (req.method === 'GET' && req.url === '/google/token') return reply(await Extra.googleToken());
+    } catch (e) { console.error(new Date().toISOString(), req.url, e.message); return send(502, { error: e.message }); }
+  }
+  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true, schule: true, youtube: true, google: true, grafik: true });
   // Stundenplan, Hausaufgaben, Push (schule.mjs)
   const url = new URL(req.url, 'http://x');
   if (url.pathname.startsWith('/schule/') || url.pathname.startsWith('/push/')) {
