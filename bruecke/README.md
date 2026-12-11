@@ -18,9 +18,29 @@ Die App schickt den Ausschnitt an diesen kleinen Dienst auf deinem Heimserver, d
 
 - Der Dienst hört nur auf `127.0.0.1`; von außen nur über Tailscale.
 - Jede Anfrage braucht den Schlüssel aus `~/.config/handschrift-bruecke/schluessel` (neuer Schlüssel: Datei löschen, Dienst neu starten).
-- Claude Code läuft eingeschränkt: nur das Lese-Werkzeug für das Bild, keine Befehle, kein Internet, keine MCP-Server.
+- Claude Code läuft eingeschränkt: nur das Lese-Werkzeug für das Bild, keine Befehle, keine MCP-Server. Internet (WebSearch/WebFetch) nur im Modus „foto“ (echtes Foto suchen).
 
 ## Nützlich
 
 - Status / Protokoll: `systemctl --user status handschrift-bruecke`, `journalctl --user -u handschrift-bruecke -f`
 - Anderes Modell: in der Dienst-Datei `Environment=CLAUDE_MODEL=opus` ergänzen, dann `systemctl --user daemon-reload && systemctl --user restart handschrift-bruecke`
+
+## YouTube-Zusammenfassungen
+
+Die App schickt einen YouTube-Link an `/youtube`; der Server holt die Untertitel mit `yt-dlp` (keine Videodatei).
+
+```
+pipx install yt-dlp        # oder: sudo apt install yt-dlp
+pipx upgrade yt-dlp        # ab und zu aktualisieren, YouTube ändert sich oft
+```
+
+## Google dauerhaft angemeldet
+
+Damit die App (Sicherung, Kalender) nie mehr nach der Google-Anmeldung fragt, bewahrt der Server einen Google-Zugang auf
+(`~/.config/handschrift-bruecke/google.json`, nur für dich lesbar).
+
+1. Google Cloud Console → das Projekt der Handschrift-App → APIs & Dienste → Anmeldedaten → den **Web-Client** öffnen.
+2. Unter „Autorisierte Weiterleitungs-URIs“ eintragen: `https://<dein-server>.<tailnet>.ts.net/google/callback`
+3. In der Android-App: Einstellungen → „Google dauerhaft angemeldet“ → Client-ID und Client-Geheimnis eingeben → „Mit Google verbinden“ → im Browser anmelden → „Prüfen“.
+
+Abmelden: Datei `google.json` löschen und unter myaccount.google.com → Sicherheit → Drittanbieter-Zugriff den Zugang entfernen.

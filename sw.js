@@ -1,5 +1,5 @@
 // Offline-Cache: App-Dateien und Modell einmal laden, danach ohne Internet nutzbar.
-const CACHE = 'handschrift-v75';
+const CACHE = 'handschrift-v76';
 const FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'native.js', 'engine.js', 'ink.js', 'glyphs.js', 'textprep.js', 'skelett.json', 'kern.wasm', 'ocr.js', 'notewise.js', 'backup.js', 'fill.js', 'schule.js', 'icon.svg', 'manifest.webmanifest',
   'model/meta.json', 'model/weights.bin', 'model/presets.json',

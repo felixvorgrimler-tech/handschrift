@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-11b';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-11c';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -5689,7 +5689,7 @@
     if (state.settings.writer === 'ai' || !Glyphs.ready()) {
       if (!Glyphs.ready()) showStatus('Tipp: In den Einstellungen deine Buchstaben-Datei (.hwb) laden', 5000);
       // KI-Modell im Hintergrund vorladen (nur nötig, wenn die KI schreibt)
-      setTimeout(() => engine.init().catch((e) => console.error(e)), 500);
+      setTimeout(() => engine.init().catch((e) => console.error(e && e.stack || e)), 500);
     }
 
     if (window.NativeMode) { await nativeStart(); return; }
@@ -5725,6 +5725,7 @@
     };
     if (mode === 'panel') {
       $('library').style.visibility = 'hidden';
+      document.body.classList.add('native-panel');
       if (arg === 'plan' || arg === 'ha' || arg === 'kal' || arg === 'abs') Schule.open(arg);
       else if (arg === 'hand') $('btnHand').click();
       else if (arg === 'practice') openPractice();
@@ -5735,6 +5736,7 @@
       setTimeout(() => watch(() => !$('library').hidden), 600);
     }
     window.NativeAPI = {
+      async save() { try { if (state.noteId) await saveNow(); } catch (e) { /* egal */ } window.NativeDone({ closed: true }); },
       // Text in Handschrift an Stelle (x, y) der Notiz schreiben, speichern; Antwort: Anzahl neuer Striche
       async write(noteId, text, x, y) {
         try {
@@ -5745,7 +5747,21 @@
           await writeText(text, snapToLine([x, y]));
           await saveNow();
           window.NativeDone({ ok: true, added: page.strokes.length - before });
-        } catch (e) { window.NativeDone({ ok: false, error: String(e && e.message || e) }); }
+        } catch (e) { console.error(e && e.stack || e); window.NativeDone({ ok: false, error: String(e && e.message || e) }); }
+      },
+      // KI-Lasso „Beantworten“: Claude löst den Bereich und die Antworten kommen in eigener Handschrift an die richtigen Stellen
+      async fill(noteId, poly, q) {
+        try {
+          await loadLibrary(); state.noteId = null; await openNote(noteId);
+          const before = page.strokes.length;
+          const area = await lassoImage(poly);
+          if (!area) throw new Error('Im Bereich ist nichts zu sehen');
+          $('claudeMsgs').innerHTML = '';
+          await claudeFill(area, q || '');
+          await saveNow();
+          const msgs = document.querySelectorAll('#claudeMsgs .cmsg');
+          window.NativeDone({ ok: true, added: page.strokes.length - before, text: [...msgs].slice(1).map((m) => m.textContent).join('\n') });
+        } catch (e) { console.error(e && e.stack || e); window.NativeDone({ ok: false, error: String(e && e.message || e) }); }
       },
     };
     window.NativeDone({ ready: true });

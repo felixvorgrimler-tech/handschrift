@@ -663,3 +663,6 @@ body.zoomwin #stage { bottom: max(36vh, 180px); }
 #cropBar { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; gap: 6px; background: #2a2d33; padding: 6px; border-radius: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.35); }
 #cropBar button { border: none; background: none; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 15px; cursor: pointer; }
 #cropBar button.accent { background: #1f6fd1; }
+
+/* eingebettet in die Android-App: nur das Fenster zeigen */
+body.native-panel > *:not(.modal):not(#status) { visibility: hidden; }

@@ -5,6 +5,8 @@
   'use strict';
   const NS = global.NativeStore;
   if (!NS) return;
+  global.addEventListener('error', (e) => console.error('Fehler: ' + (e.error && e.error.stack || e.message)));
+  global.addEventListener('unhandledrejection', (e) => console.error('Fehler (async): ' + (e.reason && e.reason.stack || e.reason)));
 
   const b64ToBuf = (s) => { const bin = atob(s); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; };
   const bufToB64 = (buf) => {
