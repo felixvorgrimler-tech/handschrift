@@ -668,3 +668,4 @@ body.zoomwin #stage { bottom: max(36vh, 180px); }
 body.native-panel > *:not(.modal):not(#status) { visibility: hidden; }
 /* in der App: Höhe nicht über 100vh (die WebView kennt beim Laden ihre Höhe noch nicht → Fenster fiel auf 0 zusammen) */
 body.native-panel .school-box { position: fixed; top: 12px; bottom: 12px; left: 12px; right: 12px; width: auto; max-width: 1200px; margin: 0 auto; max-height: none; }
+.sp-now::after { content: attr(data-t); position: absolute; right: 2px; top: -17px; font-size: 11px; font-weight: 700; color: #fff; background: #e0241b; border-radius: 4px; padding: 0 4px; line-height: 15px; }

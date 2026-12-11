@@ -278,9 +278,10 @@
     const el = grid && grid.querySelector('.sp-now');
     if (!el) return;
     const t0 = +grid.dataset.t0, t1 = +grid.dataset.t1, px = +grid.dataset.px, d = new Date(), m = d.getHours() * 60 + d.getMinutes();
-    el.hidden = m < t0 || m > t1;
-    el.style.top = ((m - t0) * px) + 'px';
-    el.title = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    // immer sichtbar: vor bzw. nach dem Unterricht am oberen/unteren Rand, mit der Uhrzeit daneben
+    el.hidden = false;
+    el.style.top = ((Math.min(t1, Math.max(t0, m)) - t0) * px) + 'px';
+    el.title = el.dataset.t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
   setInterval(() => { if ($('schoolModal') && !$('schoolModal').hidden && tab === 'plan') placeNow(document.querySelector('#schoolBody .sp-grid')); }, 30000);
   // Klausuren an die passenden Stunden hängen (gleiches Fach am Tag; mit Uhrzeit nur die Stunden in dieser Zeit)

@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-11e';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-12a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -3444,6 +3444,7 @@
             type: 'object',
             properties: {
               text: { type: 'string', description: 'Was dort hingeschrieben wird (nur die Antwort, ohne Wiederholung der Aufgabe).' },
+              nr: { type: 'string', description: 'Nummer der Aufgabe, zu der die Antwort gehört (z. B. „1“, „2b“).' },
               feld: { type: 'number', description: 'Nummer des markierten Antwortfelds, in das die Antwort gehört (aus der Feldliste). Dann x und y des Felds übernehmen.' },
               x: { type: 'number', description: 'Pixel von links im Bild, wo der Text beginnt.' },
               y: { type: 'number', description: 'Pixel von oben: Grundlinie, auf der der Text steht (bei einer Lücke: die Unterstrich-Linie bzw. die Grundlinie des umgebenden Textes). Darf größer als die Bildhöhe sein, wenn die Antwort unter die Aufgabe gehört.' },
@@ -3482,6 +3483,7 @@
           + 'Halte dich an die Zeichenzahl des Felds (sonst wird die Schrift winzig); steht vor der Linie schon „α =“ o. Ä., schreibe nur den Wert. ' : '')
         + 'Für Stellen ohne Linie (hinter „=“, in Kästchen, Platz unter der Aufgabe) gib x und y selbst an: y ist die Grundlinie, '
         + `die Stelle muss frei sein (nie auf gedruckten Text, Formeln oder schon Geschriebenes; die App rückt sonst zur nächsten freien Stelle). Ein Zeichen der Handschrift ist etwa ${Math.round(cw)} px breit. `
+        + 'Beantworte ALLE Aufgaben und Teilaufgaben im Ausschnitt (auch die oberen, nicht nur die letzte), je mit ihrer Nummer im Feld nr, falls es das gibt. '
         + 'Jede Lücke ist ein eigener Eintrag, in Lesereihenfolge. Gibt es im Bild keinen Platz, '
         + `setze y knapp unter das Bild (größer als ${area.ph}). Schreibe Formeln mit Unicode (x², √, π, ·, →), nicht LaTeX. `
         + 'Antworte knapp wie ein Schüler im Heft, ohne Lösungsweg-Romane; längere Rechnungen nur, wenn die Aufgabe sie verlangt und Platz da ist.';
@@ -3533,10 +3535,12 @@
       input = use.input;
       }
       const items = Array.isArray(input.eintraege) ? input.eintraege : [];
-      const { strokes: added, skipped } = await placeAnswers(area, items, fields);
+      const placed = await placeAnswers(area, items, fields);
+      const { strokes: added, skipped } = placed;
       const list = items.map((it) => '• ' + it.text).join('\n');
       out.textContent = (input.erklaerung || '') + (list ? '\n\n' + list : '')
-        + (skipped.length ? '\n\nKein freier Platz auf der Seite für:\n' + skipped.map((t) => '• ' + t).join('\n') : '');
+        + (skipped.length ? '\n\nKein freier Platz auf der Seite für:\n' + skipped.map((t) => '• ' + t).join('\n') : '')
+        + (placed.block != null ? `\n\nNicht genug Platz an den Aufgaben: alle Antworten stehen nummeriert untereinander auf Seite ${placed.block + 1}.` : '');
       if (added.length) showStatus('In deiner Handschrift eingetragen (Rückgängig entfernt es)', 2500);
     } catch (e) {
       console.error(e);
@@ -3674,12 +3678,60 @@
       }
       all.push(...st);
     }
+    // nicht alles passte an seine Stelle: dann alle Antworten nummeriert untereinander unter die Aufgabe,
+    // reicht die Seite nicht, auf ein neues Blatt direkt dahinter
+    if (skipped.length) {
+      const block = await writeAnswerBlock(area, items, ink, baseXh);
+      if (block) return { strokes: block.strokes, skipped: [], block: block.page };
+    }
     if (all.length) {
       page.strokes.push(...all);
       pushAction({ type: 'add', strokes: all });
       afterGlyphs(all);
     }
     return { strokes: all, skipped };
+  }
+  async function writeAnswerBlock(area, items, ink, xh) {
+    const ls = state.settings.lineSpacing;
+    const list = items.map((it, i) => ({ nr: String(it.nr || i + 1).trim().replace(/[).:]+$/, ''), text: String(it.text || '').trim() })).filter((e) => e.text);
+    if (!list.length) return null;
+    const base = (pg, y) => { const t = pTop(pg) + firstLine(); return t + Math.max(0, Math.ceil((y - t) / ls)) * ls; };
+    const lay = (pg, y0) => {
+      const left = pX(pg) + leftEdge(), right = pX(pg) + pW(pg) - (PAGE_W - rightEdge());
+      const out = []; let y = y0;
+      for (const e of list) {
+        const st = glyphStrokes(e.nr + ') ' + e.text, { x: left, y }, right, ink, { xh, next: (yy) => yy + ls });
+        if (!st.length) continue;
+        out.push(...st);
+        y = base(pg, boundsOf(st).y1 + xh * 0.6) + (st.length ? 0 : ls);
+        if (y <= boundsOf(st).y1) y += ls;
+      }
+      return { st: out, left, right };
+    };
+    // erst unter der Aufgabe auf derselben Seite versuchen
+    let p = Math.max(0, pageOf(area.y0));
+    const low = page.strokes.filter((s) => s.bounds && pageOf(s.bounds.y0) === p).reduce((m, s) => Math.max(m, s.bounds.y1), area.y1);
+    let y0 = base(p, low + ls * 0.8);
+    let r = lay(p, y0);
+    let ok = r.st.length && boundsOf(r.st).y1 <= pTop(p) + pH(p) - BOTTOM * 0.5;
+    if (ok) {   // ist der Bereich frei (auch kein gedrucktes Arbeitsblatt darunter)?
+      try {
+        const b = boundsOf(r.st), K = 1;
+        const cv = await renderRegion(r.left, b.y0 - xh, r.right, b.y1 + xh * 0.5, K);
+        const M = Fill.integral(Fill.inkMask(cv.getContext('2d').getImageData(0, 0, cv.width, cv.height)));
+        ok = Fill.isFree(M, [], { x0: 0, y0: 0, x1: cv.width - 1, y1: cv.height - 1 }, 0.003);
+      } catch (e) { console.warn('Antwortblock', e); }
+    }
+    if (!ok) {
+      await insertPageAt(p + 1);
+      p += 1;
+      r = lay(p, pTop(p) + firstLine());
+    }
+    if (!r.st.length) return null;
+    page.strokes.push(...r.st);
+    pushAction({ type: 'add', strokes: r.st });
+    afterGlyphs(r.st);
+    return { strokes: r.st, page: p };
   }
   // mittlere Zeichenbreite der eigenen Handschrift (Einheiten) bei normaler Größe
   function charWidth() {
