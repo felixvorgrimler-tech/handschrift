@@ -344,5 +344,32 @@
     return t ? JSON.parse(t) : null;
   }
 
-  global.Backup = { init, run, restore, configure, state: () => st, onWifi, packNote, unpackNote, hasClient: () => !!clientId(), hasToken, ocrImage, calendar, hasCal };
+
+  // ---- Umzug in die Android-App: kompletter Speicher in eine Datei ----
+  // Format „HSA1“: 4 Byte Kennung, 4 Byte Kopflänge, JSON-Kopf {v, entries: [{key, kind, type, size}]}, dann die Inhalte.
+  // kind 'json': JSON-Text; 'blob': Datei/Bild; ArrayBuffer in JSON-Werten werden als eigene Einträge ausgelagert ({"__ab": n}).
+  async function exportAll() {
+    const keys = await kvKeys('');
+    const entries = [], parts = [], enc = new TextEncoder();
+    const side = [];
+    const repl = (k, v) => {
+      if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) { side.push(v instanceof ArrayBuffer ? v : v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)); return { __ab: side.length - 1 }; }
+      return v;
+    };
+    for (const k of keys) {
+      if (k === 'backup') continue;   // Sicherungs-Zustand gehört zu diesem Gerät
+      const v = await kvGet(k);
+      if (v === undefined) continue;
+      if (v instanceof Blob) { entries.push({ key: k, kind: 'blob', type: v.type || '', size: v.size }); parts.push(v); continue; }
+      side.length = 0;
+      const b = enc.encode(JSON.stringify(v, repl));
+      entries.push({ key: k, kind: 'json', size: b.length, ab: side.map((x) => x.byteLength) });
+      parts.push(b, ...side.map((x) => new Uint8Array(x)));
+    }
+    const head = enc.encode(JSON.stringify({ v: 1, made: Date.now(), entries }));
+    const pre = new Uint8Array(8); new DataView(pre.buffer).setUint32(4, head.length); pre.set([72, 83, 65, 49]);
+    return new Blob([pre, head, ...parts], { type: 'application/octet-stream' });
+  }
+
+  global.Backup = { exportAll, init, run, restore, configure, state: () => st, onWifi, packNote, unpackNote, hasClient: () => !!clientId(), hasToken, ocrImage, calendar, hasCal };
 })(typeof self !== 'undefined' ? self : this);

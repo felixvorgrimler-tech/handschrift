@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-10f';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-11a';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -5607,6 +5607,19 @@
         if (r && r.restored) { await loadLibrary(); if (!$('library').hidden) renderLibrary(); }
       } catch (e) { console.error(e); showStatus('Wiederherstellen fehlgeschlagen: ' + e.message, 6000); }
       renderBackupInfo();
+    };
+    $('bkExportAll').onclick = async () => {
+      try {
+        showStatus('Export für die Android-App wird erstellt …');
+        await saveNow();
+        const blob = await Backup.exportAll();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'handschrift-umzug-' + new Date().toISOString().slice(0, 10) + '.hsa';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 20000);
+        showStatus(`Export fertig (${(blob.size / 1048576).toFixed(1)} MB) – liegt in „Downloads“. In der Android-App „Aus Web-App übernehmen“ wählen.`, 8000);
+      } catch (e) { console.error(e); showStatus('Export fehlgeschlagen: ' + e.message, 6000); }
     };
     $('bkAuto').onchange = () => Backup.configure({ auto: $('bkAuto').checked });
     $('bkClient').onchange = () => Backup.configure({ clientId: $('bkClient').value.trim() }).then(renderBackupInfo);
