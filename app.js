@@ -78,7 +78,7 @@
     'Vielen Dank, das war wirklich sehr nett von dir!',
   ];
 
-  const APP_VERSION = '2026-12-11c';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
+  const APP_VERSION = '2026-12-11d';   // bei jeder Änderung hochzählen (Anzeige in den Einstellungen)
   const $ = (id) => document.getElementById(id);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -3200,7 +3200,23 @@
   }
   // Tailscale-Adressen (100.x) zählen für Chrome als lokales Netzwerk: dafür braucht die Seite die
   // Berechtigung „Lokales Netzwerk“ (Chrome fragt beim ersten Zugriff). Ohne sie schlägt fetch einfach fehl.
+  // In der Android-App: Anfragen gehen über die App (der Heimserver erlaubt per CORS nur diese Web-Adresse)
+  let nativeHttpId = 0;
+  const nativeHttpWait = new Map();
+  window.NativeHttpDone = (id, status, text) => { const f = nativeHttpWait.get(id); nativeHttpWait.delete(id); if (f) f(status, text); };
+  function nativeFetch(url, opts) {
+    return new Promise((res, rej) => {
+      const id = ++nativeHttpId;
+      nativeHttpWait.set(id, (status, text) => (status ? res(new Response(text, { status })) : rej(new Error(text))));
+      window.NativeHttp.fetch(id, url, opts.method || 'GET', JSON.stringify(opts.headers || {}), opts.body == null ? null : String(opts.body), 0);
+    });
+  }
   async function bridgeFetch(b, path, opts = {}) {
+    if (window.NativeHttp) {
+      try { return await nativeFetch(b.url.replace(/\/+$/, '') + path, opts); } catch (e) {
+        throw new Error('Heimserver nicht erreichbar (Server aus oder Tailscale auf dem Tablet nicht verbunden?).');
+      }
+    }
     try {
       return await fetch(b.url.replace(/\/+$/, '') + path, { ...opts, targetAddressSpace: 'local' });
     } catch (e) {
