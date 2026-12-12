@@ -217,11 +217,49 @@ async function mailAll(subject, text) {
   catch (e) { console.warn('Mail', e.message); return { gesendet: 0, fehler: e.message }; }
 }
 
+// ---------------- Entfall: Push, sobald eine Stunde ausfällt ----------------
+// entfall.json: { bekannt: { "<Stunden-ID>|<Beginn>": true }, meldungen: [{ id, at, title, body }] }
+// Beim allerersten Lauf werden die schon bekannten Ausfälle nur gemerkt (keine Flut an Meldungen).
+const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+async function entfallCheck(acc) {
+  if (!acc) return;
+  const now = new Date();
+  const d = await plan(acc, ymd(now), ymd(addDays(now, 13)), 5 * 60e3);
+  const alt = await load('entfall.json', null);
+  const st = alt || { bekannt: {}, meldungen: [] };
+  const nowS = `${ymd(now)}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const heute = ymd(now);
+  let changed = !alt;
+  for (const p of d.perioden) {
+    if (!isCancelled(p)) continue;
+    const beg = String(p.startDateTime).slice(0, 16), end = String(p.endDateTime || '').slice(11, 16);
+    if (beg <= nowS) continue;
+    const key = `${p.id}|${beg}`;
+    if (st.bekannt[key]) continue;
+    st.bekannt[key] = true; changed = true;
+    if (!alt) continue;
+    const f = d.faecher.find((x) => subjectIds(p).includes(x.id));
+    const fach = f ? (f.longName || f.name) : 'Stunde';
+    const tag = beg.slice(0, 10), dt = new Date(tag + 'T12:00');
+    const wann = tag === heute ? 'heute' : tag === ymd(addDays(now, 1)) ? 'morgen' : `${WT[dt.getDay()]} ${Number(tag.slice(8, 10))}.${Number(tag.slice(5, 7))}.`;
+    const title = `Entfall: ${fach} ${wann}`;
+    const body = `${fach} fällt ${wann} aus (${beg.slice(11, 16)}${end ? '–' + end : ''} Uhr).`;
+    const m = { id: key, at: Date.now(), title, body };
+    st.meldungen.push(m);
+    await pushAll({ title, body, tag: 'entfall-' + key, url: './#stundenplan' });
+  }
+  // Altes aufräumen
+  for (const k of Object.keys(st.bekannt)) if (k.split('|')[1] < heute) { delete st.bekannt[k]; changed = true; }
+  if (st.meldungen.length > 60) { st.meldungen = st.meldungen.slice(-60); changed = true; }
+  if (changed) await save('entfall.json', st);
+}
+
 // ---------------- Erinnerungen: am Vortag ab 16 Uhr ----------------
 const REMIND_HOUR = 16;
 async function tick() {
   const acc = await load('untis.json', null);
   const list = await load('hausaufgaben.json', []);
+  await entfallCheck(acc).catch((e) => console.warn('Entfall', e.message));
   let changed = await refreshDue(list, acc).catch(() => false);
   const now = new Date(), today = ymd(now), tomorrow = ymd(addDays(now, 1));
   const due = list.filter((h) => !h.erledigt && !h.geloescht && !h.erinnert && h.faellig
@@ -339,6 +377,11 @@ export async function route(req, url, readBody) {
     const subs = (await load('push.json', [])).filter((s) => s.sub.endpoint !== b.endpoint);
     await save('push.json', subs);
     return { ok: true };
+  }
+  if (p === '/schule/meldungen' && req.method === 'GET') {
+    const seit = Number(q.get('seit') || 0);
+    const st = await load('entfall.json', { meldungen: [] });
+    return { meldungen: (st.meldungen || []).filter((m) => m.at > seit) };
   }
   if (p === '/push/geraete' && req.method === 'GET') return { geraete: (await load('push.json', [])).map((s) => ({ geraet: s.geraet, seit: s.seit })) };
   if (p === '/push/test' && req.method === 'POST') return await pushAll({ title: 'Handschrift', body: 'Test: Erinnerungen kommen an ✔', tag: 'test', url: './' });
