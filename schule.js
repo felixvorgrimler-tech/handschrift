@@ -854,6 +854,7 @@ Für jede Klausur: datum als JJJJ-MM-TT, fach (wie im Plan, ausgeschrieben wenn 
     H.store.get('untisFaecher').then((l) => { if (l && !subjects.length) subjects = l; });
     // aus einer Benachrichtigung geöffnet
     if (location.hash === '#hausaufgaben') { history.replaceState(null, '', location.pathname + location.search); setTimeout(() => open('ha'), 300); }
+    if (location.hash === '#stundenplan') { history.replaceState(null, '', location.pathname + location.search); setTimeout(() => open('plan'), 300); }
     if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.open === 'hausaufgaben') open('ha'); });
   }
 

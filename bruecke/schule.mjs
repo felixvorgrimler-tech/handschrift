@@ -6,6 +6,7 @@
 // Gespeichert in ~/.config/handschrift-bruecke/: untis.json (Zugang), hausaufgaben.json, push.json, vapid.json
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import tls from 'node:tls';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac, createECDH, createPrivateKey, createPublicKey, sign as cSign, hkdfSync, createCipheriv, randomBytes, generateKeyPairSync } from 'node:crypto';
 
@@ -172,6 +173,22 @@ async function pushAll(msg) {
   return { gesendet: ok, geraete: keep.length };
 }
 
+// ---------------- ntfy (App „ntfy“ am Handy, wie die Heimserver-Suchen) ----------------
+// Kanal: ~/.config/heimserver/ntfy_schule.txt, sonst der Kanal der Suchen (ntfy_suchen.txt) – geheim, nicht im Git
+async function ntfyPush(title, message, click) {
+  let topic = '';
+  for (const n of ['ntfy_schule.txt', 'ntfy_suchen.txt']) {
+    try { topic = (await readFile(join(homedir(), '.config', 'heimserver', n), 'utf8')).trim(); } catch { /* nächste Datei */ }
+    if (topic) break;
+  }
+  if (!topic) return { gesendet: 0 };
+  try {
+    const r = await fetch('https://ntfy.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ topic, title, message, priority: 4, tags: ['school'], click }), signal: AbortSignal.timeout(20000) });
+    return { gesendet: r.ok ? 1 : 0 };
+  } catch (e) { console.warn('ntfy', e.message); return { gesendet: 0 }; }
+}
+
 // ---------------- E-Mail über Gmail (SMTP, App-Passwort) ----------------
 // mail.json: { adresse, passwort } – das App-Passwort trägt der Nutzer selbst in der App ein.
 function smtpSend(cfg, to, subject, text) {
@@ -247,6 +264,7 @@ async function entfallCheck(acc) {
     const m = { id: key, at: Date.now(), title, body };
     st.meldungen.push(m);
     await pushAll({ title, body, tag: 'entfall-' + key, url: './#stundenplan' });
+    await ntfyPush(title, body, 'https://felixvorgrimler-tech.github.io/handschrift/#stundenplan');
   }
   // Altes aufräumen
   for (const k of Object.keys(st.bekannt)) if (k.split('|')[1] < heute) { delete st.bekannt[k]; changed = true; }
