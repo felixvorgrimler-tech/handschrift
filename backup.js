@@ -167,7 +167,9 @@
     const head = new TextEncoder().encode(JSON.stringify({ v: 1, id, data, parts }));
     const len = new Uint8Array(8); new DataView(len.buffer).setUint32(4, head.length);
     len.set([72, 83, 66, 49]);   // „HSB1“
-    return new Blob([len, head, ...blobs], { type: 'application/octet-stream' });
+    const out = new Blob([len, head, ...blobs], { type: 'application/octet-stream' });
+    out.strokes = data.strokes.length;   // für die Schutzregel beim Hochladen
+    return out;
   }
   async function unpackNote(blob) {
     const pre = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
@@ -195,6 +197,14 @@
     for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); }
     return (h >>> 0).toString(16) + ':' + t.length;
   }
+  /** Schutzregel: Ist die Notiz seit der letzten Sicherung auf weniger als die Hälfte geschrumpft?
+   *  Mit bekannter Strichzahl danach (ab 200 Strichen), sonst nach Dateigröße (ab 200 KB). */
+  function shrunk(id, blob, prev) {
+    const before = st.counts && st.counts[id];
+    if (before != null) return before >= 200 && blob.strokes < before * 0.5;
+    const size = Number(prev.size) || 0;
+    return size >= 200e3 && blob.size < size * 0.5;
+  }
   async function run(interactive) {
     if (busy) return;
     busy = true;
@@ -207,11 +217,25 @@
       const notes = (await kvGet('notes')) || [];
       const todo = notes.filter((n) => !n.trashed && ((st.notes[n.id] || 0) < (n.updated || n.created || 1) || !remote[`notiz-${n.id}.hsb`]));   // Papierkorb nicht sichern
       let i = 0;
+      const shrinkKept = [];
       for (const n of todo) {
         ui.status(`Sicherung: ${++i}/${todo.length} „${n.title || 'Notiz'}“ …`);
         const name = `notiz-${n.id}.hsb`, stamp = n.updated || n.created || 1;
-        await upload(name, await packNote(n.id), remote[name] && remote[name].id);
+        const blob = await packNote(n.id);
+        if (remote[name] && shrunk(n.id, blob, remote[name])) {
+          // Notiz plötzlich viel kleiner (z. B. versehentlich geleert): die bisherige Sicherung vorher als eigene Datei aufheben
+          const keep = `aufbewahrt-${n.id}-${new Date().toISOString().slice(0, 10)}.hsb`;
+          if (!remote[keep]) {
+            ui.status(`Sicherung: „${n.title || 'Notiz'}“ ist viel kleiner geworden – bewahre die alte Fassung auf …`);
+            await g(`${API}/files/${remote[name].id}/copy?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: keep, parents: [st.folderId] }) });
+            remote[keep] = { name: keep };
+            shrinkKept.push(n.title || 'Notiz');
+          }
+        }
+        await upload(name, blob, remote[name] && remote[name].id);
         st.notes[n.id] = stamp;
+        (st.counts = st.counts || {})[n.id] = blob.strokes;
         await saveState();   // nach jeder Notiz merken: ein Abbruch kostet nur die laufende Datei
       }
       // eigene Buchstaben (inklusive geübter Zeichen): nur bei Änderung hochladen
@@ -231,7 +255,8 @@
       await upload('bibliothek.json', new Blob([JSON.stringify(lib)], { type: 'application/json' }), remote['bibliothek.json'] && remote['bibliothek.json'].id);
       st.last = Date.now();
       await saveState();
-      ui.status(todo.length ? `Sicherung fertig: ${todo.length} Notiz${todo.length === 1 ? '' : 'en'} hochgeladen` : 'Sicherung fertig: alles war schon aktuell', 3500);
+      if (shrinkKept.length) ui.status(`Sicherung fertig. Achtung: ${shrinkKept.map((t) => `„${t}“`).join(', ')} ist viel kleiner als vorher – die alte Fassung liegt zusätzlich in Google Drive („aufbewahrt-…“).`, 9000);
+      else ui.status(todo.length ? `Sicherung fertig: ${todo.length} Notiz${todo.length === 1 ? '' : 'en'} hochgeladen` : 'Sicherung fertig: alles war schon aktuell', 3500);
       return { uploaded: todo.length, total: notes.length };
     } finally { busy = false; }
   }
