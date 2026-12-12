@@ -7,7 +7,9 @@
 // Claude Code bekommt nur das Lese-Werkzeug (für das Bild) und keinen Zugriff auf Befehle, Internet oder andere Dateien.
 //
 // Umgebung (optional): BRUECKE_PORT (8787), CLAUDE_BIN (claude), CLAUDE_MODEL (Standard von Claude Code),
-//                      BRUECKE_ORIGINS (erlaubte Herkunft der App, durch Komma getrennt)
+//                      BRUECKE_ORIGINS (erlaubte Herkunft der App, durch Komma getrennt),
+//                      CODEX_BIN, CODEX_MODEL – Notlösung ChatGPT (Codex CLI, angemeldet mit dem ChatGPT-Konto),
+//                      wenn Claude sein Limit erreicht hat oder ausfällt
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm, readFile, mkdir } from 'node:fs/promises';
@@ -24,6 +26,10 @@ const ORIGINS = (process.env.BRUECKE_ORIGINS || 'https://felixvorgrimler-tech.gi
   .split(',').map((s) => s.trim()).filter(Boolean);
 const CONF = join(homedir(), '.config', 'handschrift-bruecke');
 const TIMEOUT_MS = 240_000;
+const CODEX = process.env.CODEX_BIN || join(homedir(), '.local', 'bin', 'codex');
+const CODEX_MODEL = process.env.CODEX_MODEL || '';
+let claudeBlockedUntil = 0;   // nach einem Limit-Fehler eine Weile gleich ChatGPT nehmen
+let lastVia = 'claude';       // wer die letzte Anfrage beantwortet hat (Anfragen laufen nacheinander)
 
 async function secret() {
   const f = join(CONF, 'schluessel');
@@ -117,6 +123,64 @@ function runClaude(prompt, { cwd, schema, system, tools = 'Read', turns = 4 }) {
   });
 }
 
+// Notlösung: dieselbe Anfrage an ChatGPT über die Codex CLI (Sandbox nur lesen, ohne Netz)
+function runCodex(prompt, { cwd, schema, system, image }) {
+  return new Promise((resolve, reject) => {
+    const outFile = join(cwd, 'antwort.txt');
+    const args = ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--color', 'never', '-C', cwd, '-o', outFile];
+    if (CODEX_MODEL) args.push('-m', CODEX_MODEL);
+    if (image) args.push('-i', image);
+    const go = () => {
+      args.push('-');
+      const p = spawn(CODEX, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
+      let err = '';
+      const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error('ChatGPT hat zu lange gebraucht')); }, TIMEOUT_MS);
+      p.stdout.on('data', () => {});
+      p.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+      p.on('error', (e) => { clearTimeout(timer); reject(new Error('ChatGPT (Codex) ist nicht eingerichtet (' + e.message + ')')); });
+      p.on('close', async (code) => {
+        clearTimeout(timer);
+        let text = '';
+        try { text = (await readFile(outFile, 'utf8')).trim(); } catch {}
+        if (!text) return reject(new Error(`ChatGPT ohne Antwort (Code ${code}): ${err.slice(-300)}`));
+        resolve({ result: text, structured: schema ? jsonFrom(text) : null, via: 'chatgpt' });
+      });
+      p.stdin.end((system ? system + '\n\n' : '') + prompt);
+    };
+    if (!schema) return go();
+    const f = join(cwd, 'schema.json');
+    writeFile(f, JSON.stringify(strictSchema(schema))).then(() => { args.push('--output-schema', f); go(); }, reject);
+  });
+}
+
+// OpenAI verlangt bei festen Antwortformaten: alle Felder in „required“ und keine Zusatzfelder
+function strictSchema(s) {
+  if (!s || typeof s !== 'object') return s;
+  const o = { ...s };
+  if (o.type === 'object' && o.properties) {
+    o.properties = Object.fromEntries(Object.entries(o.properties).map(([k, v]) => [k, strictSchema(v)]));
+    o.required = Object.keys(o.properties);
+    o.additionalProperties = false;
+  }
+  if (o.items) o.items = strictSchema(o.items);
+  return o;
+}
+
+// Claude zuerst; hat Claude sein Limit erreicht (oder fällt aus), dieselbe Anfrage an ChatGPT
+const FALLBACK_RE = /limit|usage|quota|overloaded|zu lange|ohne Ergebnis|nicht gefunden/i;
+async function runAI(prompt, opts) {
+  const codex = () => runCodex(opts.codexPrompt ?? prompt, opts);
+  if (!opts.noCodex && Date.now() < claudeBlockedUntil) {
+    try { return await codex(); } catch (e) { console.error(new Date().toISOString(), 'ChatGPT:', e.message); }
+  }
+  try { return { ...(await runClaude(prompt, opts)), via: 'claude' }; } catch (e) {
+    if (opts.noCodex || !FALLBACK_RE.test(e.message)) throw e;
+    if (/limit/i.test(e.message)) claudeBlockedUntil = Date.now() + 20 * 60_000;
+    console.error(new Date().toISOString(), e.message, '→ ChatGPT');
+    try { return await codex(); } catch (e2) { throw new Error(e.message + ' – Ersatz ChatGPT: ' + e2.message); }
+  }
+}
+
 // JSON aus einer Textantwort holen (falls kein structured_output kam)
 function jsonFrom(text) {
   const m = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
@@ -134,33 +198,38 @@ async function handle(req) {
       await writeFile(img, Buffer.from(req.image, 'base64'));
     }
     const see = img ? `Lies zuerst mit dem Read-Werkzeug das Bild ${img} (das ist der Ausschnitt bzw. die Seite).\n\n` : '';
+    lastVia = 'claude';
+    const ai = async (prompt, opts) => {
+      const r = await runAI(see + prompt, { ...opts, image: img || undefined, codexPrompt: (img ? 'Das angehängte Bild ist der Ausschnitt bzw. die Seite.\n\n' : '') + prompt });
+      lastVia = r.via; return r;
+    };
     if (req.mode === 'klausuren') {
-      const { result, structured } = await runClaude(see + req.prompt, { cwd: dir, schema: KLAUSUR_SCHEMA, system: req.system });
+      const { result, structured } = await ai(req.prompt, { cwd: dir, schema: KLAUSUR_SCHEMA, system: req.system });
       const data = structured || jsonFrom(result);
       if (!data || !Array.isArray(data.klausuren)) return { hinweis: result || '(keine Antwort)', klausuren: [] };
       return data;
     }
     if (req.mode === 'fill') {
-      const { result, structured } = await runClaude(see + req.prompt, { cwd: dir, schema: FILL_SCHEMA, system: req.system });
+      const { result, structured } = await ai(req.prompt, { cwd: dir, schema: FILL_SCHEMA, system: req.system });
       const data = structured || jsonFrom(result);
       if (!data || !Array.isArray(data.eintraege)) return { erklaerung: result || '(keine Antwort)', eintraege: [] };
       return data;
     }
     if (req.mode === 'grafik') {   // saubere Grafik als SVG (die App macht daraus ein Bild)
-      const { result } = await runClaude(see + req.prompt + '\n\nZeichne dazu eine klare, beschriftete Grafik/Skizze als SVG (viewBox, weißer Hintergrund, schwarze bzw. wenige Farben, Schrift sans-serif, '
+      const { result } = await ai(req.prompt + '\n\nZeichne dazu eine klare, beschriftete Grafik/Skizze als SVG (viewBox, weißer Hintergrund, schwarze bzw. wenige Farben, Schrift sans-serif, '
         + 'Beschriftungen auf Deutsch). Antworte NUR mit dem SVG-Code, ohne Erklärung.', { cwd: dir, system: req.system });
       const m = /<svg[\s\S]*<\/svg>/i.exec(result);
       return m ? { svg: m[0] } : { text: result, error: 'Keine Grafik erhalten' };
     }
     if (req.mode === 'skizze') {   // Skizze als Striche (in der App als Handschrift veränderbar)
-      const { result, structured } = await runClaude(see + req.prompt + '\n\nZeichne dazu eine einfache Skizze als Linienzüge in einem Feld 0..1000 × 0..1000 (y nach unten). '
+      const { result, structured } = await ai(req.prompt + '\n\nZeichne dazu eine einfache Skizze als Linienzüge in einem Feld 0..1000 × 0..1000 (y nach unten). '
         + 'Jeder Linienzug ist eine Liste von Punkten [x,y]; Kurven mit vielen Punkten. Beschriftungen als eigene Texte mit Position.', { cwd: dir, system: req.system, schema: SKIZZE_SCHEMA });
       const data = structured || jsonFrom(result);
       return data && Array.isArray(data.linien) ? data : { linien: [], texte: [], error: 'Keine Skizze erhalten' };
     }
     if (req.mode === 'foto') {   // echtes Foto aus dem Netz (frei nutzbar, z. B. Wikimedia Commons)
-      const { result, structured } = await runClaude(req.prompt + '\n\nSuche im Internet ein passendes, echtes Foto (am liebsten von Wikimedia Commons, frei nutzbar). '
-        + 'Gib die direkte Bild-Adresse (endet meist auf .jpg/.png) und die Quelle an.', { cwd: dir, system: req.system, schema: FOTO_SCHEMA, tools: 'WebSearch,WebFetch', turns: 10 });
+      const { result, structured } = await runAI(req.prompt + '\n\nSuche im Internet ein passendes, echtes Foto (am liebsten von Wikimedia Commons, frei nutzbar). '
+        + 'Gib die direkte Bild-Adresse (endet meist auf .jpg/.png) und die Quelle an.', { cwd: dir, system: req.system, schema: FOTO_SCHEMA, tools: 'WebSearch,WebFetch', turns: 10, noCodex: true });
       const data = structured || jsonFrom(result) || {};
       if (!data.bild) return { error: 'Kein Foto gefunden', text: result };
       const r = await fetch(data.bild, { headers: { 'User-Agent': 'Handschrift-Bruecke/1.0' }, redirect: 'follow' });
@@ -170,7 +239,7 @@ async function handle(req) {
       if (buf.length > 12e6) return { error: 'Foto zu groß' };
       return { image: buf.toString('base64'), type, quelle: data.quelle || data.bild, titel: data.titel || '' };
     }
-    const { result } = await runClaude(see + req.prompt, { cwd: dir, system: req.system });
+    const { result } = await ai(req.prompt, { cwd: dir, system: req.system });
     return { text: result };
   } finally {
     rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -216,7 +285,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET' && req.url === '/google/token') return reply(await Extra.googleToken());
     } catch (e) { console.error(new Date().toISOString(), req.url, e.message); return send(502, { error: e.message }); }
   }
-  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true, schule: true, youtube: true, google: true, grafik: true });
+  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true, schule: true, youtube: true, google: true, grafik: true, chatgpt: true });
   // Stundenplan, Hausaufgaben, Push (schule.mjs)
   const url = new URL(req.url, 'http://x');
   if (url.pathname.startsWith('/schule/') || url.pathname.startsWith('/push/')) {
@@ -239,8 +308,8 @@ const server = http.createServer(async (req, res) => {
   try {
     const t0 = Date.now();
     const out = await job;
-    console.log(new Date().toISOString(), data.mode || 'chat', `${((Date.now() - t0) / 1000).toFixed(1)} s`);
-    send(200, out);
+    console.log(new Date().toISOString(), data.mode || 'chat', lastVia, `${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    send(200, out && typeof out === 'object' ? { ...out, via: lastVia } : out);
   } catch (e) {
     console.error(new Date().toISOString(), e.message);
     send(502, { error: e.message });

@@ -44,3 +44,20 @@ Damit die App (Sicherung, Kalender) nie mehr nach der Google-Anmeldung fragt, be
 3. In der Android-App: Einstellungen → „Google dauerhaft angemeldet“ → Client-ID und Client-Geheimnis eingeben → „Mit Google verbinden“ → im Browser anmelden → „Prüfen“.
 
 Abmelden: Datei `google.json` löschen und unter myaccount.google.com → Sicherheit → Drittanbieter-Zugriff den Zugang entfernen.
+
+## Notlösung ChatGPT (wenn Claude sein Limit erreicht hat)
+
+Meldet Claude Code „You've hit your … limit“ (oder fällt aus), schickt die Brücke **dieselbe Anfrage** – gleiche Anweisungen,
+gleiches Bild, gleiches Antwortformat (Ausfüllen in Handschrift, Lernzettel, Skizze, Grafik, Klausuren) – an **ChatGPT**
+über die Codex CLI. Danach nimmt sie 20 Minuten lang gleich ChatGPT. Nur „echtes Foto suchen“ bleibt bei Claude.
+In der App steht über jeder Antwort, wer geantwortet hat (Claude / ChatGPT).
+
+Einmal einrichten (Codex läuft mit deinem ChatGPT-Konto, ohne API-Schlüssel):
+
+```
+# offizielle Version von github.com/openai/codex/releases nach ~/.local/bin/codex
+codex login --device-auth   # Code im Browser auf dem Handy eingeben
+```
+
+Codex läuft in der Sandbox „read-only“ im Arbeitsordner der Anfrage. Anderer Pfad oder Modell: `CODEX_BIN`, `CODEX_MODEL` in der Dienst-Datei.
+Ist auch der Heimserver nicht erreichbar, fragt die App über den Handschrift-Helfer die Claude-App bzw. (bei Limit) die ChatGPT-App.
