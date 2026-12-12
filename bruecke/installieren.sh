@@ -11,7 +11,7 @@ command -v node >/dev/null || { echo "Node.js fehlt (mind. Version 18): z. B. su
 command -v claude >/dev/null || { echo "Claude Code fehlt: curl -fsSL https://claude.ai/install.sh | bash, danach einmal 'claude' starten und mit deinem Claude-Konto anmelden"; exit 1; }
 
 mkdir -p "$ZIEL" "$HOME/.config/systemd/user"
-cp bruecke.mjs "$ZIEL/"
+cp bruecke.mjs schule.mjs extra.mjs "$ZIEL/"
 
 cat > "$HOME/.config/systemd/user/handschrift-bruecke.service" <<EOF
 [Unit]
