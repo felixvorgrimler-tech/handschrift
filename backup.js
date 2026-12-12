@@ -123,16 +123,38 @@
     st.files = {};
     return st.folderId;
   }
-  async function listFiles() {
+  async function listFiles(folderId = st.folderId) {
     const out = {};
     let pageToken = '';
     do {
-      const q = encodeURIComponent(`'${st.folderId}' in parents and trashed=false`);
+      const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
       const j = await (await g(`${API}/files?q=${q}&fields=nextPageToken,files(id,name,size,modifiedTime)&pageSize=1000${pageToken ? '&pageToken=' + pageToken : ''}`)).json();
       for (const f of j.files) out[f.name] = f;
       pageToken = j.nextPageToken || '';
     } while (pageToken);
     return out;
+  }
+  // ---- Verlauf: vor dem Überschreiben die bisherige Fassung in „Verlauf“ kopieren, je Datei die letzten KEEP Fassungen ----
+  const KEEP = 14;
+  async function historyFolder() {
+    const q = encodeURIComponent(`name='Verlauf' and '${st.folderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const found = (await (await g(`${API}/files?q=${q}&fields=files(id)`)).json()).files;
+    if (found.length) return found[0].id;
+    return (await (await g(`${API}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Verlauf', mimeType: 'application/vnd.google-apps.folder', parents: [st.folderId] }) })).json()).id;
+  }
+  /** hist = { id, files } ; prev = bisherige Datei in Drive (mit modifiedTime). Name der Kopie: Stand der alten Fassung. */
+  async function keepOld(hist, name, prev) {
+    try {
+      const dot = name.lastIndexOf('.'), base = name.slice(0, dot) + '__';
+      const v = base + String(prev.modifiedTime || new Date().toISOString()).slice(0, 16).replace(':', '-') + name.slice(dot);
+      if (hist.files[v]) return;
+      const c = await (await g(`${API}/files/${prev.id}/copy?fields=id,name`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: v, parents: [hist.id] }) })).json();
+      hist.files[v] = c;
+      const mine = Object.values(hist.files).filter((f) => f.id && f.name.startsWith(base)).sort((a, b) => (a.name < b.name ? 1 : -1));
+      for (const f of mine.slice(KEEP)) { await g(`${API}/files/${f.id}`, { method: 'DELETE' }); delete hist.files[f.name]; }
+    } catch (e) { console.warn('Sicherung: Verlauf', name, e); }   // Verlauf darf die eigentliche Sicherung nie aufhalten
   }
   // Hochladen in einem Stück über eine „resumable“-Sitzung (auch für große Dateien)
   async function upload(name, blob, existingId) {
@@ -214,6 +236,8 @@
       ui.status('Sicherung: Verbinde mit Google Drive …');
       await ensureFolder();
       const remote = await listFiles();
+      const hist = { id: await historyFolder() };
+      hist.files = await listFiles(hist.id);
       const notes = (await kvGet('notes')) || [];
       const todo = notes.filter((n) => !n.trashed && ((st.notes[n.id] || 0) < (n.updated || n.created || 1) || !remote[`notiz-${n.id}.hsb`]));   // Papierkorb nicht sichern
       let i = 0;
@@ -233,6 +257,7 @@
             shrinkKept.push(n.title || 'Notiz');
           }
         }
+        if (remote[name]) await keepOld(hist, name, remote[name]);
         await upload(name, blob, remote[name] && remote[name].id);
         st.notes[n.id] = stamp;
         (st.counts = st.counts || {})[n.id] = blob.strokes;
@@ -244,6 +269,7 @@
         const txt = JSON.stringify(glyphs), h = hashText(txt);
         if (st.glyphs !== h || !remote['meine-buchstaben.hwb']) {
           ui.status('Sicherung: Buchstaben-Datei …');
+          if (remote['meine-buchstaben.hwb']) await keepOld(hist, 'meine-buchstaben.hwb', remote['meine-buchstaben.hwb']);
           await upload('meine-buchstaben.hwb', new Blob([txt], { type: 'application/json' }), remote['meine-buchstaben.hwb'] && remote['meine-buchstaben.hwb'].id);
           st.glyphs = h;
           await saveState();
@@ -252,6 +278,7 @@
       // (der Claude-API-Schlüssel liegt getrennt und wird bewusst nicht gesichert)
       const lib = { v: 1, saved: Date.now(), notes, folders: (await kvGet('folders')) || [], settings: (await kvGet('settings')) || {},
         pens: await kvGet('pens'), samples: (await kvGet('samples')) || [], libView: await kvGet('libView') };
+      if (remote['bibliothek.json']) await keepOld(hist, 'bibliothek.json', remote['bibliothek.json']);
       await upload('bibliothek.json', new Blob([JSON.stringify(lib)], { type: 'application/json' }), remote['bibliothek.json'] && remote['bibliothek.json'].id);
       st.last = Date.now();
       await saveState();
