@@ -32,6 +32,12 @@
     });
   }
 
+  async function kvDel(keys) {
+    if (NKV) return NKV.setMany([], keys);
+    const d = await db();
+    await new Promise((res, rej) => { const tx = d.transaction('kv', 'readwrite'), os = tx.objectStore('kv'); for (const k of keys) os.delete(k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+  }
+
   let ui = { status: () => {}, flush: async () => {} };
   let st = { clientId: '', auto: true, last: 0, notes: {}, files: {}, folderId: '' };
   let token = null, tokenUntil = 0, busy = false, granted = '';
@@ -134,8 +140,21 @@
     } while (pageToken);
     return out;
   }
-  // ---- Verlauf: vor dem Überschreiben die bisherige Fassung in „Verlauf“ kopieren, je Datei die letzten KEEP Fassungen ----
-  const KEEP = 14;
+  // ---- Verlauf: vor dem Überschreiben die bisherige Fassung in „Verlauf“ kopieren; dazu die stündlichen Stände vom Gerät ----
+  // Aufbewahrung je Datei: alles aus den letzten 3 Tagen, danach je Tag eine Fassung (die letzte des Tages) bis 90 Tage zurück
+  const KEEP_ALL = 3 * 24 * 3600e3, KEEP_DAYS = 90;
+  const stampOf = (name) => { const m = /__(\d{4}-\d\d-\d\dT\d\d)-(\d\d)\./.exec(name); return m ? Date.parse(m[1] + ':' + m[2] + ':00Z') : 0; };
+  async function pruneHist(hist, base) {
+    const mine = Object.values(hist.files).filter((f) => f.id && f.name.startsWith(base)).sort((a, b) => (a.name < b.name ? 1 : -1));   // neueste zuerst
+    const now = Date.now(), days = new Set();
+    for (const f of mine) {
+      const t = stampOf(f.name);
+      if (!t || now - t < KEEP_ALL) continue;
+      const day = new Date(t).toISOString().slice(0, 10) + (f.name.endsWith('.striche.hsb') ? 's' : 'v');   // je Tag ein Stand und eine Vollkopie
+      if (!days.has(day) && now - t < KEEP_DAYS * 86400e3) { days.add(day); continue; }
+      await g(`${API}/files/${f.id}`, { method: 'DELETE' }); delete hist.files[f.name];
+    }
+  }
   async function historyFolder() {
     const q = encodeURIComponent(`name='Verlauf' and '${st.folderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
     const found = (await (await g(`${API}/files?q=${q}&fields=files(id)`)).json()).files;
@@ -152,13 +171,12 @@
       const c = await (await g(`${API}/files/${prev.id}/copy?fields=id,name`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: v, parents: [hist.id] }) })).json();
       hist.files[v] = c;
-      const mine = Object.values(hist.files).filter((f) => f.id && f.name.startsWith(base)).sort((a, b) => (a.name < b.name ? 1 : -1));
-      for (const f of mine.slice(KEEP)) { await g(`${API}/files/${f.id}`, { method: 'DELETE' }); delete hist.files[f.name]; }
+      await pruneHist(hist, base);
     } catch (e) { console.warn('Sicherung: Verlauf', name, e); }   // Verlauf darf die eigentliche Sicherung nie aufhalten
   }
   // Hochladen in einem Stück über eine „resumable“-Sitzung (auch für große Dateien)
-  async function upload(name, blob, existingId) {
-    const meta = existingId ? { name } : { name, parents: [st.folderId] };
+  async function upload(name, blob, existingId, parent) {
+    const meta = existingId ? { name } : { name, parents: [parent || st.folderId] };
     const start = await g(`${UP}/files${existingId ? '/' + existingId : ''}?uploadType=resumable&fields=id`, {
       method: existingId ? 'PATCH' : 'POST',
       headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/octet-stream', 'X-Upload-Content-Length': String(blob.size) },
@@ -172,21 +190,26 @@
   }
 
   // ---- Notiz-Datei: „HSB1“ + Länge + JSON-Kopf (Striche, Liste der Anhänge) + Anhänge hintereinander ----
-  async function packNote(id) {
+  async function noteData(id) {
     let data = (await kvGet('note:' + id)) || { strokes: [] };
     if (data.v === 2) {   // seitenweise gespeichert: wieder zu einer Liste zusammensetzen
       const parts = await Promise.all(data.pages.map((p) => kvGet('notep:' + id + ':' + p)));
       data = { strokes: [].concat(...parts.map((x) => x || [])) };
     }
-    const keys = await kvKeys(`bg:${id}:`);
-    for (const s of data.strokes) if (s.type === 'image' && s.key && !keys.includes('img:' + s.key)) keys.push('img:' + s.key);
+    return data;
+  }
+  /** lite: nur die Striche (stündliche Stände im Verlauf); Bilder/PDF-Seiten liegen in der Hauptdatei und den täglichen Vollkopien */
+  async function packNote(id, data0, lite) {
+    const data = data0 || await noteData(id);
+    const keys = lite ? [] : await kvKeys(`bg:${id}:`);
+    if (!lite) for (const s of data.strokes) if (s.type === 'image' && s.key && !keys.includes('img:' + s.key)) keys.push('img:' + s.key);
     const parts = [], blobs = [];
     for (const k of keys) {
       const b = await kvGet(k);
       if (!(b instanceof Blob)) continue;
       parts.push({ key: k, type: b.type, size: b.size }); blobs.push(b);
     }
-    const head = new TextEncoder().encode(JSON.stringify({ v: 1, id, data, parts }));
+    const head = new TextEncoder().encode(JSON.stringify({ v: 1, id, data, parts, ...(lite ? { lite: true } : {}) }));
     const len = new Uint8Array(8); new DataView(len.buffer).setUint32(4, head.length);
     len.set([72, 83, 66, 49]);   // „HSB1“
     const out = new Blob([len, head, ...blobs], { type: 'application/octet-stream' });
@@ -211,6 +234,49 @@
     if (c.saveData) return false;
     return !c.type || c.type === 'wifi' || c.type === 'ethernet';
   };
+
+  // ---- stündlich auf dem Gerät (ohne Netz): Stand jeder geänderten Notiz als „snap:<id>:<Zeit>“ ----
+  // Nur die Striche (klein); Bilder/PDF-Seiten ändern sich nie unter ihrem Schlüssel und kommen beim Hochladen dazu.
+  // Im WLAN wandern alle noch nicht hochgeladenen Stände in den Drive-Verlauf.
+  const LOCAL_KEEP = 24;   // je Notiz so viele Stände auf dem Gerät (noch nicht hochgeladene werden nie gelöscht, außer über 200)
+  async function snapshot() {
+    const notes = (await kvGet('notes')) || [];
+    if (!st.local) {   // erstes Mal: heutigen Stand als Ausgangspunkt nehmen (liegt schon in Drive)
+      st.local = {};
+      for (const n of notes) st.local[n.id] = n.updated || n.created || 1;
+      await saveState();
+      return 0;
+    }
+    const stamp = new Date().toISOString().slice(0, 16).replace(':', '-');
+    let made = 0;
+    for (const n of notes) {
+      const upd = n.updated || n.created || 1;
+      if (n.trashed || (st.local[n.id] || 0) >= upd) continue;
+      const data = await noteData(n.id);
+      await kvSetMany([[`snap:${n.id}:${stamp}`, { id: n.id, title: n.title || '', stamp, strokes: data.strokes.length, data, sent: false }]]);
+      st.local[n.id] = upd; made++;
+      await saveState();
+      const keys = (await kvKeys(`snap:${n.id}:`)).sort().reverse();
+      const drop = [];
+      for (const [i, k] of keys.entries()) {
+        if (i < LOCAL_KEEP) continue;
+        if (i >= 200) { drop.push(k); continue; }
+        const v = await kvGet(k);
+        if (!v || v.sent) drop.push(k);
+      }
+      if (drop.length) await kvDel(drop);
+    }
+    return made;
+  }
+  async function pendingSnaps() {
+    const out = [];
+    for (const k of (await kvKeys('snap:')).sort()) { const v = await kvGet(k); if (v && !v.sent) out.push([k, v]); }
+    return out;
+  }
+  async function localInfo() {
+    const keys = await kvKeys('snap:');
+    return { total: keys.length, pending: (await pendingSnaps()).length };
+  }
 
   // ---- Sichern ----
   // kurzer Prüfwert (FNV-1a), um Änderungen an der Buchstaben-Datei zu erkennen
@@ -240,6 +306,17 @@
       hist.files = await listFiles(hist.id);
       const notes = (await kvGet('notes')) || [];
       const todo = notes.filter((n) => !n.trashed && ((st.notes[n.id] || 0) < (n.updated || n.created || 1) || !remote[`notiz-${n.id}.hsb`]));   // Papierkorb nicht sichern
+      // stündliche Stände vom Gerät, die noch nicht in Drive sind, in den Verlauf hochladen (älteste zuerst)
+      const pend = await pendingSnaps();
+      let j = 0;
+      for (const [k, v] of pend) {
+        ui.status(`Sicherung: Stand ${++j}/${pend.length} vom Gerät …`);
+        const name = `notiz-${v.id}__${v.stamp}.striche.hsb`;
+        if (!hist.files[name]) hist.files[name] = { id: await upload(name, await packNote(v.id, v.data, true), null, hist.id), name };
+        v.sent = true;
+        await kvSetMany([[k, v]]);
+      }
+      for (const id of new Set(pend.map(([, v]) => v.id))) await pruneHist(hist, `notiz-${id}__`);
       let i = 0;
       const shrinkKept = [];
       for (const n of todo) {
@@ -257,7 +334,9 @@
             shrinkKept.push(n.title || 'Notiz');
           }
         }
-        if (remote[name]) await keepOld(hist, name, remote[name]);
+        // Vollkopie der bisherigen Fassung (mit Bildern/PDF) höchstens einmal am Tag – stündliche Stände kommen oben als „.striche“
+        const prevDay = String(remote[name] && remote[name].modifiedTime || '').slice(0, 10);
+        if (remote[name] && !Object.keys(hist.files).some((k) => k.startsWith(`notiz-${n.id}__${prevDay}`) && !k.endsWith('.striche.hsb'))) await keepOld(hist, name, remote[name]);
         await upload(name, blob, remote[name] && remote[name].id);
         st.notes[n.id] = stamp;
         (st.counts = st.counts || {})[n.id] = blob.strokes;
@@ -276,15 +355,19 @@
         }
       }
       // (der Claude-API-Schlüssel liegt getrennt und wird bewusst nicht gesichert)
-      const lib = { v: 1, saved: Date.now(), notes, folders: (await kvGet('folders')) || [], settings: (await kvGet('settings')) || {},
+      const lib = { v: 1, notes, folders: (await kvGet('folders')) || [], settings: (await kvGet('settings')) || {},
         pens: await kvGet('pens'), samples: (await kvGet('samples')) || [], libView: await kvGet('libView') };
-      if (remote['bibliothek.json']) await keepOld(hist, 'bibliothek.json', remote['bibliothek.json']);
-      await upload('bibliothek.json', new Blob([JSON.stringify(lib)], { type: 'application/json' }), remote['bibliothek.json'] && remote['bibliothek.json'].id);
+      const libTxt = JSON.stringify(lib), libHash = hashText(libTxt);
+      if (st.lib !== libHash || !remote['bibliothek.json']) {   // stündlich: nur hochladen, wenn sich etwas geändert hat
+        if (remote['bibliothek.json']) await keepOld(hist, 'bibliothek.json', remote['bibliothek.json']);
+        await upload('bibliothek.json', new Blob([JSON.stringify({ ...lib, saved: Date.now() })], { type: 'application/json' }), remote['bibliothek.json'] && remote['bibliothek.json'].id);
+        st.lib = libHash;
+      }
       st.last = Date.now();
       await saveState();
       if (shrinkKept.length) ui.status(`Sicherung fertig. Achtung: ${shrinkKept.map((t) => `„${t}“`).join(', ')} ist viel kleiner als vorher – die alte Fassung liegt zusätzlich in Google Drive („aufbewahrt-…“).`, 9000);
       else ui.status(todo.length ? `Sicherung fertig: ${todo.length} Notiz${todo.length === 1 ? '' : 'en'} hochgeladen` : 'Sicherung fertig: alles war schon aktuell', 3500);
-      return { uploaded: todo.length, total: notes.length };
+      return { uploaded: todo.length, total: notes.length, history: pend.length };
     } finally { busy = false; }
   }
 
@@ -445,5 +528,5 @@
     return new Blob([pre, head, ...parts], { type: 'application/octet-stream' });
   }
 
-  global.Backup = { exportAll, init, run, restore, configure, state: () => st, onWifi, packNote, unpackNote, hasClient: () => !!clientId(), hasToken, ocrImage, calendar, hasCal };
+  global.Backup = { exportAll, init, run, restore, configure, state: () => st, onWifi, snapshot, localInfo, packNote, unpackNote, hasClient: () => !!clientId(), hasToken, ocrImage, calendar, hasCal };
 })(typeof self !== 'undefined' ? self : this);

@@ -5824,19 +5824,21 @@
       setTimeout(() => watch(() => !$('library').hidden), 600);
     }
     window.NativeAPI = {
-      // tägliche Sicherung in Google Drive, angestoßen von der App: Anmeldung nur über den Heimserver (kein Google-Fenster)
-      async backup(force) {
+      // Sicherung, angestoßen von der App (stündlich): erst immer ein Stand auf dem Gerät (ohne Netz),
+      // dann im WLAN nach Google Drive – samt allen Ständen, die seitdem nur auf dem Gerät lagen. Anmeldung über den Heimserver.
+      async backup(force, wifi) {
         try {
+          const local = await Backup.snapshot();
           const st = Backup.state();
-          if (!force && st.last && Date.now() - st.last < 20 * 3600e3) return window.NativeDone({ ok: true, skipped: 'heute schon gesichert' });
-          if (!force && !Backup.onWifi()) return window.NativeDone({ ok: true, skipped: 'kein WLAN' });
+          if (!force && st.last && Date.now() - st.last < 50 * 60e3) return window.NativeDone({ ok: true, local, skipped: 'gerade erst gesichert' });
+          if (!force && (wifi === false || (wifi == null && !Backup.onWifi()))) return window.NativeDone({ ok: true, local, skipped: 'kein WLAN' });
           const b = await bridgeConf();
           if (!b) return window.NativeDone({ ok: false, error: 'Kein Heimserver eingetragen' });
           const r = await bridgeFetch(b, '/google/token', { headers: { Authorization: 'Bearer ' + b.key } });
           if (!r.ok) return window.NativeDone({ ok: false, error: 'Google ist auf dem Heimserver nicht verbunden (Einstellungen → Sicherung)' });
           if (!st.auto) await Backup.configure({ auto: true });
-          await Backup.run(false);
-          window.NativeDone({ ok: true, last: Backup.state().last || 0 });
+          const res = await Backup.run(false);
+          window.NativeDone({ ok: true, local, history: (res && res.history) || 0, last: Backup.state().last || 0 });
         } catch (e) { window.NativeDone({ ok: false, error: String(e && e.message || e) }); }
       },
       async save() { try { if (state.noteId) await saveNow(); } catch (e) { /* egal */ } window.NativeDone({ closed: true }); },
