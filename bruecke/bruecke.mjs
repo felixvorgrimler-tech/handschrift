@@ -203,7 +203,8 @@ function strictSchema(s) {
 }
 
 // Claude zuerst; hat Claude sein Limit erreicht (oder fällt aus), dieselbe Anfrage an ChatGPT
-const FALLBACK_RE = /limit|usage|quota|overloaded|zu lange|ohne Ergebnis|nicht gefunden/i;
+// auch bei abgelaufenem Abo / Abmeldung: dann sollen ChatGPT bzw. Gemini einspringen
+const FALLBACK_RE = /limit|usage|quota|overloaded|zu lange|ohne Ergebnis|nicht gefunden|login|log in|auth|api key|credit|balance|subscription|abo|plan|billing|access|unauthori|forbidden|401|403|expired|organization|not available/i;
 async function runAI(prompt, opts) {
   const codex = () => runCodex(opts.codexPrompt ?? prompt, opts);
   if (!opts.noCodex && Date.now() < claudeBlockedUntil) {
@@ -214,7 +215,7 @@ async function runAI(prompt, opts) {
   }
   try { return { ...(await runClaude(prompt, opts)), via: 'claude' }; } catch (e) {
     if (opts.noCodex || !FALLBACK_RE.test(e.message)) throw e;
-    if (/limit/i.test(e.message)) claudeBlockedUntil = Date.now() + 20 * 60_000;
+    if (/limit|login|auth|api key|credit|subscription|expired|plan|access/i.test(e.message)) claudeBlockedUntil = Date.now() + 20 * 60_000;
     console.error(new Date().toISOString(), e.message, '→ ChatGPT');
     try { return await codex(); } catch (e2) {
       // dritte Wahl: Gemini (wenn eingerichtet)
