@@ -10,6 +10,8 @@
 //                      BRUECKE_ORIGINS (erlaubte Herkunft der App, durch Komma getrennt),
 //                      CODEX_BIN, CODEX_MODEL – Notlösung ChatGPT (Codex CLI, angemeldet mit dem ChatGPT-Konto),
 //                      wenn Claude sein Limit erreicht hat oder ausfällt
+//                      Gemini als dritte Notlösung und für das Diktat: API-Schlüssel (Google AI Studio, kostenlos) in
+//                      ~/.config/handschrift-bruecke/gemini (eine Zeile), Modell über GEMINI_MODEL (gemini-2.5-flash)
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm, readFile, mkdir } from 'node:fs/promises';
@@ -28,6 +30,7 @@ const CONF = join(homedir(), '.config', 'handschrift-bruecke');
 const TIMEOUT_MS = 240_000;
 const CODEX = process.env.CODEX_BIN || join(homedir(), '.local', 'bin', 'codex');
 const CODEX_MODEL = process.env.CODEX_MODEL || '';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 let claudeBlockedUntil = 0;   // nach einem Limit-Fehler eine Weile gleich ChatGPT nehmen
 let lastVia = 'claude';       // wer die letzte Anfrage beantwortet hat (Anfragen laufen nacheinander)
 
@@ -153,6 +156,39 @@ function runCodex(prompt, { cwd, schema, system, image }) {
   });
 }
 
+// Gemini (Google AI Studio): Schlüssel aus der Datei, bei jeder Anfrage frisch gelesen (Eintragen ohne Neustart)
+async function geminiKey() { try { return (await readFile(join(CONF, 'gemini'), 'utf8')).trim(); } catch { return ''; } }
+async function gemini(parts, { system, json } = {}) {
+  const key = await geminiKey();
+  if (!key) throw new Error('Gemini ist nicht eingerichtet (Schlüssel fehlt)');
+  const body = { contents: [{ role: 'user', parts }] };
+  if (system) body.systemInstruction = { parts: [{ text: system }] };
+  if (json) body.generationConfig = { responseMimeType: 'application/json' };
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error('Gemini: ' + (j.error?.message || r.status));
+  const text = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+  if (!text) throw new Error('Gemini ohne Antwort');
+  return text;
+}
+async function runGemini(prompt, { system, schema, image }) {
+  const parts = [{ text: (schema ? prompt + '\n\nAntworte NUR mit JSON nach diesem Schema:\n' + JSON.stringify(schema) : prompt) }];
+  if (image) parts.push({ inline_data: { mime_type: 'image/jpeg', data: (await readFile(image)).toString('base64') } });
+  const text = await gemini(parts, { system, json: !!schema });
+  return { result: text, structured: schema ? jsonFrom(text) : null, via: 'gemini' };
+}
+/** Diktat: Audio (Base64) → Text, so genau wie möglich, mit Satzzeichen */
+export async function transcribe(audio, mime) {
+  if (!audio) throw new Error('Kein Ton erhalten');
+  const text = await gemini([
+    { text: 'Schreibe genau auf, was in dieser Aufnahme gesagt wird (meist Deutsch, manchmal Englisch). Mit richtiger Groß-/Kleinschreibung und Satzzeichen, ohne Zusätze, ohne Anführungszeichen. Ist nichts zu verstehen, antworte mit einem leeren Text.' },
+    { inline_data: { mime_type: mime || 'audio/mp4', data: audio } },
+  ]);
+  return text;
+}
+
 // OpenAI verlangt bei festen Antwortformaten: alle Felder in „required“ und keine Zusatzfelder
 function strictSchema(s) {
   if (!s || typeof s !== 'object') return s;
@@ -171,13 +207,20 @@ const FALLBACK_RE = /limit|usage|quota|overloaded|zu lange|ohne Ergebnis|nicht g
 async function runAI(prompt, opts) {
   const codex = () => runCodex(opts.codexPrompt ?? prompt, opts);
   if (!opts.noCodex && Date.now() < claudeBlockedUntil) {
-    try { return await codex(); } catch (e) { console.error(new Date().toISOString(), 'ChatGPT:', e.message); }
+    try { return await codex(); } catch (e) {
+      console.error(new Date().toISOString(), 'ChatGPT:', e.message);
+      try { return await runGemini(opts.codexPrompt ?? prompt, opts); } catch (e3) { console.error(new Date().toISOString(), 'Gemini:', e3.message); }
+    }
   }
   try { return { ...(await runClaude(prompt, opts)), via: 'claude' }; } catch (e) {
     if (opts.noCodex || !FALLBACK_RE.test(e.message)) throw e;
     if (/limit/i.test(e.message)) claudeBlockedUntil = Date.now() + 20 * 60_000;
     console.error(new Date().toISOString(), e.message, '→ ChatGPT');
-    try { return await codex(); } catch (e2) { throw new Error(e.message + ' – Ersatz ChatGPT: ' + e2.message); }
+    try { return await codex(); } catch (e2) {
+      // dritte Wahl: Gemini (wenn eingerichtet)
+      console.error(new Date().toISOString(), 'ChatGPT:', e2.message, '→ Gemini');
+      try { return await runGemini(opts.codexPrompt ?? prompt, opts); } catch (e3) { throw new Error(e.message + ' – Ersatz ChatGPT: ' + e2.message + ' – Ersatz Gemini: ' + e3.message); }
+    }
   }
 }
 
@@ -283,9 +326,15 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && req.url === '/youtube') return reply(await Extra.youtube((await readJson()).url));
       if (req.method === 'POST' && req.url === '/google/start') return reply(await Extra.googleStart(await readJson()));
       if (req.method === 'GET' && req.url === '/google/token') return reply(await Extra.googleToken());
+      if (req.method === 'POST' && req.url === '/diktat') {   // Sprachaufnahme → Text (Gemini)
+        let b = ''; for await (const c of req) { b += c; if (b.length > 20e6) throw new Error('Aufnahme zu lang'); }
+        const d = b ? JSON.parse(b) : {};
+        return reply({ text: await transcribe(d.audio, d.mime) });
+      }
+      if (req.method === 'GET' && req.url === '/gemini') return reply({ eingerichtet: !!(await geminiKey()) });
     } catch (e) { console.error(new Date().toISOString(), req.url, e.message); return send(502, { error: e.message }); }
   }
-  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true, schule: true, youtube: true, google: true, grafik: true, chatgpt: true });
+  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true, schule: true, youtube: true, google: true, grafik: true, chatgpt: true, gemini: !!(await geminiKey()), diktat: true });
   // Stundenplan, Hausaufgaben, Push (schule.mjs)
   const url = new URL(req.url, 'http://x');
   if (url.pathname.startsWith('/schule/') || url.pathname.startsWith('/push/')) {
