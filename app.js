@@ -5841,6 +5841,8 @@
           window.NativeDone({ ok: true, local, history: (res && res.history) || 0, last: Backup.state().last || 0 });
         } catch (e) { window.NativeDone({ ok: false, error: String(e && e.message || e) }); }
       },
+      async versions(id) { try { window.NativeDone({ ok: true, ...(await Backup.versions(id)) }); } catch (e) { window.NativeDone({ ok: false, error: String(e && e.message || e) }); } },
+      async restoreVersion(id, src, ref, newId) { try { window.NativeDone(await Backup.restoreVersion(id, src, ref, newId)); } catch (e) { window.NativeDone({ ok: false, error: String(e && e.message || e) }); } },
       async save() { try { if (state.noteId) await saveNow(); } catch (e) { /* egal */ } window.NativeDone({ closed: true }); },
       // Text in Handschrift an Stelle (x, y) der Notiz schreiben, speichern; Antwort: Anzahl neuer Striche
       async write(noteId, text, x, y) {

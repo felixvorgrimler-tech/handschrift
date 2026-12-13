@@ -255,6 +255,7 @@
       const data = await noteData(n.id);
       await kvSetMany([[`snap:${n.id}:${stamp}`, { id: n.id, title: n.title || '', stamp, strokes: data.strokes.length, data, sent: false }]]);
       st.local[n.id] = upd; made++;
+      st.pending = (st.pending || 0) + 1;
       await saveState();
       const keys = (await kvKeys(`snap:${n.id}:`)).sort().reverse();
       const drop = [];
@@ -266,6 +267,8 @@
       }
       if (drop.length) await kvDel(drop);
     }
+    st.lastSnap = Date.now();
+    await saveState();
     return made;
   }
   async function pendingSnaps() {
@@ -276,6 +279,56 @@
   async function localInfo() {
     const keys = await kvKeys('snap:');
     return { total: keys.length, pending: (await pendingSnaps()).length };
+  }
+
+  // ---- ältere Fassungen einer Notiz: Stände auf dem Gerät, Verlauf und „aufbewahrt-…“ in Drive ----
+  const stampMs = (stamp) => Date.parse(String(stamp).replace(/T(\d\d)-(\d\d).*$/, 'T$1:$2:00Z')) || 0;
+  async function versions(id) {
+    const out = [], seen = new Set();
+    for (const k of await kvKeys(`snap:${id}:`)) {
+      const v = await kvGet(k);
+      if (!v) continue;
+      out.push({ src: 'local', ref: k, at: stampMs(v.stamp), kind: 'stand', strokes: v.strokes, sent: !!v.sent });
+      seen.add(v.stamp);
+    }
+    let driveError = '';
+    try {
+      await getToken(false, 'run');
+      await ensureFolder();
+      const remote = await listFiles(), hf = await listFiles(await historyFolder());
+      for (const f of Object.values(hf)) {
+        if (!f.name.startsWith(`notiz-${id}__`)) continue;
+        const stamp = f.name.slice(`notiz-${id}__`.length).replace(/\..*$/, ''), lite = f.name.endsWith('.striche.hsb');
+        if (lite && seen.has(stamp)) continue;   // liegt auch noch auf dem Gerät
+        out.push({ src: 'drive', ref: f.id, at: stampMs(stamp), kind: lite ? 'stand' : 'voll', size: +f.size || 0 });
+      }
+      for (const f of Object.values(remote)) if (f.name.startsWith(`aufbewahrt-${id}-`)) out.push({ src: 'drive', ref: f.id, at: Date.parse(f.modifiedTime) || 0, kind: 'aufbewahrt', size: +f.size || 0 });
+    } catch (e) { driveError = String(e && e.message || e); }
+    out.sort((a, b) => b.at - a.at);
+    return { list: out, driveError };
+  }
+  /** eine Fassung als neue Notiz newId anlegen (Striche + Hintergründe); die Notizliste ergänzt die App selbst */
+  async function restoreVersion(id, src, ref, newId) {
+    let data, extra = [];
+    if (src === 'local') {
+      const v = await kvGet(ref);
+      if (!v || !v.data) throw new Error('Stand nicht mehr auf dem Gerät');
+      data = v.data;
+    } else {
+      await getToken(false, 'run');
+      const u = await unpackNote(await (await g(`${API}/files/${ref}?alt=media`)).blob());
+      data = u.entries[0][1];
+      extra = u.entries.slice(1);
+    }
+    const ent = [['note:' + newId, { strokes: data.strokes || [] }]];
+    const have = new Set();
+    for (const [k, v] of extra) {
+      if (k.startsWith(`bg:${id}:`)) { ent.push([`bg:${newId}:` + k.slice(`bg:${id}:`.length), v]); have.add(k); }
+      else if (k.startsWith('img:') && !(await kvGet(k))) ent.push([k, v]);
+    }
+    for (const k of await kvKeys(`bg:${id}:`)) if (!have.has(k)) { const b = await kvGet(k); if (b) ent.push([`bg:${newId}:` + k.slice(`bg:${id}:`.length), b]); }
+    await kvSetMany(ent);
+    return { ok: true, strokes: (data.strokes || []).length };
   }
 
   // ---- Sichern ----
@@ -317,6 +370,7 @@
         await kvSetMany([[k, v]]);
       }
       for (const id of new Set(pend.map(([, v]) => v.id))) await pruneHist(hist, `notiz-${id}__`);
+      st.pending = 0;
       let i = 0;
       const shrinkKept = [];
       for (const n of todo) {
@@ -528,5 +582,5 @@
     return new Blob([pre, head, ...parts], { type: 'application/octet-stream' });
   }
 
-  global.Backup = { exportAll, init, run, restore, configure, state: () => st, onWifi, snapshot, localInfo, packNote, unpackNote, hasClient: () => !!clientId(), hasToken, ocrImage, calendar, hasCal };
+  global.Backup = { exportAll, init, run, restore, configure, state: () => st, onWifi, snapshot, localInfo, versions, restoreVersion, packNote, unpackNote, hasClient: () => !!clientId(), hasToken, ocrImage, calendar, hasCal };
 })(typeof self !== 'undefined' ? self : this);

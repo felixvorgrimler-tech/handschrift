@@ -292,6 +292,37 @@ async function tick() {
   if (changed) await save('hausaufgaben.json', list);
 }
 
+// ---------------- Wächter für die Drive-Sicherung ----------------
+// Das Tablet meldet nach jedem Sicherungsversuch {ok, pending, error, last}. Liegt die letzte erfolgreiche
+// Drive-Sicherung über 2 Tage zurück und wartet etwas (Stände auf dem Tablet oder ein Fehler): ntfy, höchstens einmal am Tag.
+const SICHER_TAGE = 2;
+async function sicherungMeldung(b) {
+  const s = await load('sicherung.json', {});
+  const now = Date.now();
+  s.gemeldet = now;
+  s.offen = Math.max(0, +b.pending || 0);
+  s.fehler = b.ok ? '' : String(b.error || 'unbekannt').slice(0, 200);
+  if (+b.last > 0) s.ok = Math.max(s.ok || 0, Math.min(+b.last, now));
+  if (b.ok && !s.ok) s.ok = now;
+  if (b.ok) s.gewarnt = 0;
+  await save('sicherung.json', s);
+  await sicherungPruefen();
+  return { ok: true };
+}
+async function sicherungPruefen() {
+  const s = await load('sicherung.json', null);
+  if (!s || !s.ok) return;
+  const now = Date.now(), tage = (now - s.ok) / 864e5;
+  if (tage < SICHER_TAGE || !(s.offen > 0 || s.fehler)) return;
+  if (s.gewarnt && now - s.gewarnt < 864e5) return;
+  const t = Math.floor(tage);
+  const msg = `Seit ${t} Tag${t === 1 ? '' : 'en'} ist nichts mehr in Google Drive gesichert worden.` +
+    (s.offen > 0 ? ` ${s.offen} Stand/Stände warten auf dem Tablet.` : '') + (s.fehler ? ` Fehler: ${s.fehler}` : '') +
+    ' Tablet ins WLAN bringen bzw. in der App unter Einstellungen → Sicherung nachsehen.';
+  const r = await ntfyPush('Handschrift: Drive-Sicherung hängt', msg);
+  if (r.gesendet) { s.gewarnt = now; await save('sicherung.json', s); }
+}
+
 // ---------------- HTTP ----------------
 const DAY_RX = /^\d{4}-\d{2}-\d{2}$/;
 export async function route(req, url, readBody) {
@@ -402,6 +433,7 @@ export async function route(req, url, readBody) {
     return { meldungen: (st.meldungen || []).filter((m) => m.at > seit) };
   }
   if (p === '/push/geraete' && req.method === 'GET') return { geraete: (await load('push.json', [])).map((s) => ({ geraet: s.geraet, seit: s.seit })) };
+  if (p === '/push/sicherung' && req.method === 'POST') return await sicherungMeldung(await readBody());
   if (p === '/push/test' && req.method === 'POST') return await pushAll({ title: 'Handschrift', body: 'Test: Erinnerungen kommen an ✔', tag: 'test', url: './' });
   return { code: 404, error: 'Unbekannt' };
 }
@@ -419,7 +451,7 @@ export async function pair(body) {
 export function start(confDir, key) {
   CONF = confDir; KEY = key;
   vapidKeys().catch((e) => console.error('VAPID', e));
-  const run = () => tick().catch((e) => console.warn('Erinnerungen', e.message));
+  const run = () => { tick().catch((e) => console.warn('Erinnerungen', e.message)); sicherungPruefen().catch((e) => console.warn('Sicherung', e.message)); };
   setTimeout(run, 20000);
   setInterval(run, 10 * 60e3);
 }
