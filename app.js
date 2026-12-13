@@ -5838,6 +5838,7 @@
           if (!r.ok) return window.NativeDone({ ok: false, error: 'Google ist auf dem Heimserver nicht verbunden (Einstellungen → Sicherung)' });
           if (!st.auto) await Backup.configure({ auto: true });
           const res = await Backup.run(false);
+          if (res && res.failed && res.failed.length) return window.NativeDone({ ok: false, error: 'nicht gesichert, Notiz nicht lesbar: ' + res.failed.join(', ') });
           window.NativeDone({ ok: true, local, history: (res && res.history) || 0, last: Backup.state().last || 0 });
         } catch (e) { window.NativeDone({ ok: false, error: String(e && e.message || e) }); }
       },

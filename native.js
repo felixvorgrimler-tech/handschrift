@@ -18,6 +18,8 @@
   function decode(raw) {
     if (!raw) return undefined;
     const e = JSON.parse(raw);
+    // beschädigte Notizseite: abbrechen statt „leer“ weiterarbeiten (sonst würde die Seite beim Speichern verloren gehen)
+    if (e.err) throw new Error('Notizseite nicht lesbar: ' + e.err);
     if (e.b64 != null) return new Blob([b64ToBuf(e.b64)], { type: e.type || 'application/octet-stream' });
     const abs = (e.ab || []).map(b64ToBuf);
     if (!abs.length) return e.j;

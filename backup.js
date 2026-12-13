@@ -252,7 +252,8 @@
     for (const n of notes) {
       const upd = n.updated || n.created || 1;
       if (n.trashed || (st.local[n.id] || 0) >= upd) continue;
-      const data = await noteData(n.id);
+      let data;
+      try { data = await noteData(n.id); } catch (e) { console.warn('Stand: nicht lesbar', n.id, e); continue; }   // übrige Notizen trotzdem sichern
       await kvSetMany([[`snap:${n.id}:${stamp}`, { id: n.id, title: n.title || '', stamp, strokes: data.strokes.length, data, sent: false }]]);
       st.local[n.id] = upd; made++;
       st.pending = (st.pending || 0) + 1;
@@ -372,11 +373,13 @@
       for (const id of new Set(pend.map(([, v]) => v.id))) await pruneHist(hist, `notiz-${id}__`);
       st.pending = 0;
       let i = 0;
-      const shrinkKept = [];
+      const shrinkKept = [], failed = [];
       for (const n of todo) {
         ui.status(`Sicherung: ${++i}/${todo.length} „${n.title || 'Notiz'}“ …`);
         const name = `notiz-${n.id}.hsb`, stamp = n.updated || n.created || 1;
-        const blob = await packNote(n.id);
+        // eine nicht lesbare Notiz (beschädigte Seite) überspringen: die bisherige Sicherung bleibt, die übrigen Notizen werden gesichert
+        let blob;
+        try { blob = await packNote(n.id); } catch (e) { console.warn('Sicherung: nicht lesbar', n.id, e); failed.push(n.title || 'Notiz'); continue; }
         if (remote[name] && shrunk(n.id, blob, remote[name])) {
           // Notiz plötzlich viel kleiner (z. B. versehentlich geleert): die bisherige Sicherung vorher als eigene Datei aufheben
           const keep = `aufbewahrt-${n.id}-${new Date().toISOString().slice(0, 10)}.hsb`;
@@ -421,7 +424,8 @@
       await saveState();
       if (shrinkKept.length) ui.status(`Sicherung fertig. Achtung: ${shrinkKept.map((t) => `„${t}“`).join(', ')} ist viel kleiner als vorher – die alte Fassung liegt zusätzlich in Google Drive („aufbewahrt-…“).`, 9000);
       else ui.status(todo.length ? `Sicherung fertig: ${todo.length} Notiz${todo.length === 1 ? '' : 'en'} hochgeladen` : 'Sicherung fertig: alles war schon aktuell', 3500);
-      return { uploaded: todo.length, total: notes.length, history: pend.length };
+      if (failed.length) ui.status(`Sicherung: ${failed.map((t) => `„${t}“`).join(', ')} nicht lesbar – dort bleibt die letzte Sicherung.`, 9000);
+      return { uploaded: todo.length - failed.length, total: notes.length, history: pend.length, failed };
     } finally { busy = false; }
   }
 
