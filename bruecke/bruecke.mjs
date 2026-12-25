@@ -73,6 +73,7 @@ Schule.start(CONF, KEY, {
   },
 });
 Extra.start(CONF);
+Abgleich.start(CONF);
 
 const FILL_SCHEMA = {
   type: 'object',
