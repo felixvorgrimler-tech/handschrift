@@ -57,6 +57,8 @@ let cache = null;
 async function gconf() { try { return JSON.parse(await readFile(GFILE(), 'utf8')); } catch { return null; } }
 
 export async function googleStart(d) {
+  // neu verbinden ohne Abtippen: das Geheimnis derselben Client-ID liegt schon hier
+  if (!d.client_secret) { const c = await gconf(); if (c && (!d.client_id || d.client_id === c.client_id)) d = { ...d, client_id: c.client_id, client_secret: c.client_secret }; }
   if (!d.client_id || !d.client_secret || !/^https:\/\//.test(d.base || '')) return { code: 400, error: 'Client-ID, Client-Geheimnis und HTTPS-Adresse des Servers nötig' };
   const state = randomBytes(18).toString('base64url');
   const redirect = d.base.replace(/\/+$/, '') + '/google/callback';
