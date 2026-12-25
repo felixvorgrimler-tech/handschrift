@@ -3445,13 +3445,13 @@
             properties: {
               text: { type: 'string', description: 'Was dort hingeschrieben wird (nur die Antwort, ohne Wiederholung der Aufgabe).' },
               nr: { type: 'string', description: 'Nummer der Aufgabe, zu der die Antwort gehört (z. B. „1“, „2b“).' },
-              feld: { type: 'number', description: 'Nummer des markierten Antwortfelds, in das die Antwort gehört (aus der Feldliste). Dann x und y des Felds übernehmen.' },
-              x: { type: 'number', description: 'Pixel von links im Bild, wo der Text beginnt.' },
+              feld: { type: 'number', description: 'Nummer des markierten Ziels aus der Liste (Linie, Zelle, Kästchen oder freie Fläche), in das die Antwort gehört. Dann x und y weglassen.' },
+              x: { type: 'number', description: 'Nur ohne feld: Pixel von links im Bild, wo der Text beginnt.' },
               y: { type: 'number', description: 'Pixel von oben: Grundlinie, auf der der Text steht (bei einer Lücke: die Unterstrich-Linie bzw. die Grundlinie des umgebenden Textes). Darf größer als die Bildhöhe sein, wenn die Antwort unter die Aufgabe gehört.' },
               breite: { type: 'number', description: 'Verfügbare Breite in Pixeln (z. B. Länge der Lücke). Weglassen, wenn bis zum rechten Rand Platz ist.' },
               schrifthoehe: { type: 'number', description: 'Höhe eines kleinen x im umgebenden gedruckten oder geschriebenen Text, in Pixeln (für passende Größe).' },
             },
-            required: ['text', 'x', 'y'],
+            required: ['text'],
           },
         },
       },
@@ -3470,33 +3470,51 @@
     const im = document.createElement('img'); im.src = area.thumb; im.className = 'cthumb'; mine.prepend(im);
     const out = claudeBubble('assistant', 'Claude löst die Aufgabe …');
     try {
-      // freie Antwortlinien im Ausschnitt suchen und im Bild für Claude nummerieren
+      // Umgebung der Aufgabe (ganze Seitenbreite, Platz darunter), alle möglichen Ziele darin nummeriert, dazu eine Übersicht des Hefts
+      const lasso = area;
+      area = await fillArea(lasso);
+      area.lassoY1 = lasso.y1;
       const fields = findFields(area);
-      const image = fields.length ? markFields(area, fields) : area.jpeg;
-      const cw = charWidth() * area.k;   // mittlere Zeichenbreite der Handschrift in Bildpixeln
-      const flist = fields.map((f, i) => `Feld ${i + 1}: x=${Math.round(f.x0)}, y=${Math.round(f.y)}, breite=${Math.round(f.x1 - f.x0)} (passt etwa ${Math.max(2, Math.floor((f.x1 - f.x0) / cw))} Zeichen)`).join('\n');
-      const task = (q ? `Aufgabe des Schülers: ${q}\n\n` : 'Löse die Aufgabe(n) auf diesem Ausschnitt.\n\n')
-        + `Das Bild ist ${area.pw} × ${area.ph} Pixel groß (x von links, y von oben). `
-        + (fields.length ? `Die App hat freie Antwortlinien gefunden und im Bild blau umrahmt und nummeriert:\n${flist}\n`
-          + 'Gehört eine Antwort auf eine dieser Linien, gib die Feldnummer an und übernimm x, y und breite genau aus der Liste. '
-          + 'Nicht jede markierte Linie ist ein Antwortfeld (Rahmen, Trennlinien): nimm nur die passenden. '
-          + 'Halte dich an die Zeichenzahl des Felds (sonst wird die Schrift winzig); steht vor der Linie schon „α =“ o. Ä., schreibe nur den Wert. ' : '')
-        + 'Für Stellen ohne Linie (hinter „=“, in Kästchen, Platz unter der Aufgabe) gib x und y selbst an: y ist die Grundlinie, '
-        + `die Stelle muss frei sein (nie auf gedruckten Text, Formeln oder schon Geschriebenes; die App rückt sonst zur nächsten freien Stelle). Ein Zeichen der Handschrift ist etwa ${Math.round(cw)} px breit. `
-        + 'Beantworte ALLE Aufgaben und Teilaufgaben im Ausschnitt (auch die oberen, nicht nur die letzte), je mit ihrer Nummer im Feld nr, falls es das gibt. '
-        + 'Jede Lücke ist ein eigener Eintrag, in Lesereihenfolge. Gibt es im Bild keinen Platz, '
-        + `setze y knapp unter das Bild (größer als ${area.ph}). Schreibe Formeln mit Unicode (x², √, π, ·, →), nicht LaTeX. `
+      const image = markFields(area, fields, lasso);
+      const bilder = [];
+      if ((lasso.x1 - lasso.x0) * (lasso.y1 - lasso.y0) < (area.x1 - area.x0) * (area.y1 - area.y0) * 0.6) bilder.push({ name: 'die umkreiste Aufgabe groß (zum genauen Lesen, ohne Markierungen)', data: lasso.jpeg });
+      const heft = await heftUebersicht(Math.max(0, pageOf((lasso.y0 + lasso.y1) / 2)));
+      if (heft) bilder.push({ name: 'Übersicht anderer Seiten desselben Hefts (Seitenzahl steht darüber)', data: heft });
+      const cw = charWidth() * area.k, xhp = Glyphs.xHeight(state.settings.lineSpacing) * area.k, lsp = state.settings.lineSpacing * area.k;
+      const flist = fields.map((g, i) => {
+        const z = Math.max(1, Math.floor((g.x1 - g.x0) / cw));
+        if (g.art === 'linie') return `${i + 1}: Linie, etwa ${z} Zeichen`;
+        if (g.art === 'flaeche') return `${i + 1}: freie Fläche, etwa ${z} Zeichen breit, ${Math.max(1, Math.floor((g.y1 - g.y0) / lsp))} Zeilen`;
+        const zl = Math.max(1, Math.floor((g.y1 - g.y0) / (xhp * 3)));
+        return `${i + 1}: ${g.tab ? `leere Zelle, Tabelle ${g.tab}, Zeile ${g.zeile} von ${g.zeilen}, Spalte ${g.spalte} von ${g.spalten}` : 'leeres Kästchen'}, etwa ${z} Zeichen breit, ${zl} Zeile${zl > 1 ? 'n' : ''}`;
+      }).join('\n');
+      const task = (q ? `Aufgabe des Schülers: ${q}\n\n` : 'Löse die Aufgabe(n) im roten Rahmen.\n\n')
+        + `Das erste Bild ist ${area.pw} × ${area.ph} Pixel groß (x von links, y von oben) und zeigt die Seite rund um die Aufgabe. Der ROTE Rahmen ist der Bereich, den der Schüler umkreist hat: `
+        + 'Beantworte nur, was darin steht (alle Aufgaben und Teilaufgaben, auch die oberen). Der Rest zeigt dir Zusammenhang und freien Platz. '
+        + bilder.map((b, i) => `Bild ${i + 2}: ${b.name}. `).join('')
+        + (heft ? 'Sieh dir im Heft an, wie der Schüler Aufgaben löst und aufschreibt (Aufbau, Nummerierung, Ausführlichkeit, Schreibweise, was schon behandelt wurde), und mach es genauso. ' : '')
+        + (fields.length ? `\n\nDie App hat mögliche Ziele gefunden und im ersten Bild nummeriert (blau: Linien, Zellen und Kästchen; grün: freie Flächen):\n${flist}\n\n`
+          + 'Entscheide selbst, wo jede Antwort hingehört, so wie es ein sorgfältiger Schüler täte, und gib im Eintrag feld die Nummer an (dann kein x und y): '
+          + 'Lücken und Antwortzeilen → Linie; Tabelle → für jede auszufüllende Zelle ein eigener Eintrag, passend zu Zeilen- und Spaltenkopf; '
+          + 'Rechnungen und Sätze → freie Fläche, am besten direkt unter oder neben der Aufgabe und nie dort, wo sie zu einer anderen Aufgabe gerechnet würde. '
+          + 'Mehrere Einträge in derselben Fläche werden untereinander geschrieben; stehen dort Antworten zu mehreren Aufgaben, beginne sie mit der Nummer („2b) …“). '
+          + 'Nicht jedes markierte Ziel ist ein Antwortfeld (Rahmen, Trennlinien, Zierkästen, absichtlich leere Ecken einer Tabelle): nimm nur die passenden. '
+          + 'Halte dich an Zeichenzahl und Zeilen, sonst wird die Schrift winzig; steht vor der Linie schon „α =“ o. Ä., schreibe nur den Wert. ' : '')
+        + '\nNur wenn die Antwort direkt hinter etwas gehört, wo kein Ziel markiert ist (z. B. hinter „=“), gib statt feld x und y an: x = Anfang, y = Grundlinie, '
+        + `an einer wirklich freien Stelle. Ein Zeichen der Handschrift ist etwa ${Math.round(cw)} px breit. `
+        + `Gibt es nirgends passenden Platz, lass feld, x und y weg: Dann schreibt die App alles nummeriert unter die Aufgabe oder auf ein neues Blatt. `
+        + 'Schreibe die Aufgabennummer ins Feld nr, falls es eine gibt. Einträge in Lesereihenfolge. Schreibe Formeln mit Unicode (x², √, π, ·, →), nicht LaTeX. '
         + 'Antworte knapp wie ein Schüler im Heft, ohne Lösungsweg-Romane; längere Rechnungen nur, wenn die Aufgabe sie verlangt und Platz da ist.';
       const sys = 'Du hilfst einem Schüler, Aufgaben in seinen Notizen zu lösen (Arbeitsblätter, Schulbuchseiten, eigene Mitschriften). '
-        + 'Die Lösungen werden automatisch in seiner Handschrift an die angegebenen Stellen geschrieben; die Positionen müssen deshalb genau sein. '
-        + 'Die blauen Rahmen und Nummern im Bild hat die App eingezeichnet, sie gehören nicht zum Arbeitsblatt.';
+        + 'Die Lösungen werden automatisch in seiner Handschrift an die gewählten Stellen geschrieben; die Wahl der Stelle ist deshalb genauso wichtig wie die Lösung. '
+        + 'Rahmen und Nummern im ersten Bild hat die App eingezeichnet, sie gehören nicht zum Blatt.';
       let input;
       if (bridge) {
         out.textContent = 'Claude löst die Aufgabe (über deinen Heimserver) …';
         try {
-          input = await bridgeAsk(bridge, { mode: 'fill', image, system: sys,
-            prompt: task + '\nGib als Ergebnis erklaerung (1–3 Sätze) und eintraege (text, x, y in Pixeln des Bildes, '
-              + 'y = Grundlinie, optional feld = Nummer des Antwortfelds, breite und schrifthoehe = Höhe eines kleinen x in Pixeln) zurück.' });
+          input = await bridgeAsk(bridge, { mode: 'fill', image, bilder, system: sys,
+            prompt: task + '\nGib als Ergebnis erklaerung (1–3 Sätze) und eintraege zurück (text, nr, feld = Nummer des Ziels; nur ohne feld: '
+              + 'x, y in Pixeln des ersten Bildes, y = Grundlinie, optional breite und schrifthoehe = Höhe eines kleinen x in Pixeln).' });
         } catch (e) { out.textContent = e.message; out.className = 'cmsg info'; return; }
       } else {
       const { default: Anthropic, AuthenticationError, RateLimitError, APIConnectionError, APIError } = await import(new URL('lib/anthropic/sdk.mjs', location.href).href);
@@ -3514,6 +3532,7 @@
           output_config: { effort: 'high' },
           messages: [{ role: 'user', content: [
             { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
+            ...bilder.map((b) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b.data } })),
             { type: 'text', text: task + '\n\nTrage die Antworten mit dem Werkzeug antworten_eintragen ein (genau ein Aufruf).' },
           ] }],
         });
@@ -3552,29 +3571,79 @@
     }
   }
 
-  // freie Antwortlinien im Ausschnitt (Pixel des Ausschnitts)
+  // Umgebung eines Ausschnitts: ganze Seitenbreite, etwas darüber und viel Platz darunter
+  async function fillArea(a) {
+    const ls = state.settings.lineSpacing, p = Math.max(0, pageOf((a.y0 + a.y1) / 2));
+    const top = pTop(p), bottom = top + pH(p);
+    const x0 = Math.min(a.x0, pX(p)), x1 = Math.max(a.x1, pX(p) + pW(p));
+    const y0 = Math.min(a.y0, Math.max(top, a.y0 - ls * 3)), y1 = Math.max(a.y1, Math.min(bottom, a.y1 + Math.max(ls * 12, pH(p) * 0.45)));
+    const w = x1 - x0, h = y1 - y0;
+    const k = (await bridgeConf()) ? Math.min(4, 1568 / Math.max(w, h)) : Math.min(4, 2576 / Math.max(w, h), Math.sqrt(3.6e6 / (w * h)));
+    const cv = await renderRegion(x0, y0, x1, y1, k);
+    return { note: a.note, x0, y0, x1, y1, k, pw: cv.width, ph: cv.height, cv, page: p };
+  }
+  // bis zu 6 andere Seiten (die nächstgelegenen) als ein Bild, damit die KI das Heft kennt
+  async function heftUebersicht(p0) {
+    const n = pageCount();
+    if (n < 2) return null;
+    try {
+      const list = [...Array(n).keys()].filter((i) => i !== p0).sort((a, b) => Math.abs(a - p0) - Math.abs(b - p0) || a - b).slice(0, 6).sort((a, b) => a - b);
+      const cols = Math.min(3, list.length), W = 520, gap = 4, cap = 24, cvs = [];
+      for (const i of list) cvs.push(await renderRegion(pX(i), pTop(i), pX(i) + pW(i), pTop(i) + pH(i), Math.min(W / pW(i), 760 / pH(i))));
+      const rows = Math.ceil(list.length / cols), rowH = Array.from({ length: rows }, (_, r) => Math.max(...cvs.slice(r * cols, r * cols + cols).map((c) => c.height)) + cap + gap);
+      const cv = document.createElement('canvas'); cv.width = cols * (W + gap); cv.height = rowH.reduce((a, b) => a + b, 0);
+      const c = cv.getContext('2d'); c.fillStyle = '#888'; c.fillRect(0, 0, cv.width, cv.height);
+      c.font = 'bold 18px sans-serif'; c.textBaseline = 'top';
+      cvs.forEach((im, i) => {
+        const x = (i % cols) * (W + gap), y = rowH.slice(0, Math.floor(i / cols)).reduce((a, b) => a + b, 0);
+        c.fillStyle = '#fff'; c.fillText('Seite ' + (list[i] + 1), x + 4, y + 3); c.drawImage(im, x, y + cap); im.width = im.height = 0;
+      });
+      return cv.toDataURL('image/jpeg', 0.8).split(',')[1];
+    } catch (e) { console.warn('Heftübersicht', e); return null; }
+  }
+  // mögliche Ziele im Ausschnitt (Pixel): Antwortlinien, leere Tabellenzellen und Kästchen, freie Flächen
   function findFields(area) {
     try {
       const img = area.cv.getContext('2d').getImageData(0, 0, area.cv.width, area.cv.height);
-      const mask = Fill.inkMask(img), light = Fill.inkMask(img, 195);
-      const xh = Glyphs.xHeight(state.settings.lineSpacing) * area.k;
-      return Fill.findLines(light, Fill.integral(mask), Fill.integral(light), xh).slice(0, 60);
+      const mask = Fill.inkMask(img), light = Fill.inkMask(img, 195), S = Fill.integral(mask), SL = Fill.integral(light);
+      const ls = state.settings.lineSpacing, xh = Glyphs.xHeight(ls) * area.k;
+      // sehr viele gleiche Kästchen = Karopapier (z. B. im PDF): dann nur dunkle Linien ansehen
+      let cells = Fill.findCells(light, S, xh);
+      if (cells.length > 120) cells = Fill.findCells(mask, S, xh);
+      if (cells.length > 120) cells = [];
+      const free = cells.filter((c) => c.frei).slice(0, 80);
+      const edge = (l, c) => Math.min(l.x1, c.x1) > Math.max(l.x0, c.x0) && (Math.abs(l.y - c.y1) < xh * 0.7 || Math.abs(l.y - c.y0) < xh * 0.7);
+      const lines = Fill.findLines(light, S, SL, xh).filter((l) => !cells.some((c) => edge(l, c))).slice(0, 60);
+      const p = area.page ?? Math.max(0, pageOf(area.y0));
+      const areas = Fill.findAreas(S, [...cells, ...lines.map((l) => ({ x0: l.x0, x1: l.x1, y0: l.y - xh * 2.2, y1: l.y + 2 }))], xh, {
+        left: (pX(p) + 8 - area.x0) * area.k, right: (pX(p) + pW(p) - 8 - area.x0) * area.k,
+        top: (pTop(p) + 4 - area.y0) * area.k, bottom: (pTop(p) + pH(p) - 8 - area.y0) * area.k, minH: ls * area.k * 1.3,
+      });
+      // linker Rand des Geschriebenen bzw. Gedruckten: dort beginnen auch Antworten in freien Flächen
+      let rand = 0;
+      const px0 = (pX(p) + 4 - area.x0) * area.k, px1 = px0 + pW(p) * area.k * 0.4;
+      for (let x = Math.max(0, px0); x < px1; x += 2) if (Fill.inkRatio(S, x, 0, x + 2, S.h) > 0.002) { rand = x; break; }
+      for (const a of areas) if (rand > a.x0 && a.x1 - rand > xh * 9) a.x0 = rand - xh * 0.6;
+      return [...lines.map((l) => ({ ...l, art: 'linie' })), ...free.map((c) => ({ ...c, y: c.y1, art: 'zelle' })), ...areas.map((a) => ({ ...a, y: a.y0, art: 'flaeche' }))];
     } catch (e) { console.warn('Felder', e); return []; }
   }
-  // Kopie des Ausschnitts mit blauen Rahmen und Nummern über den Feldern (nur für Claude)
-  function markFields(area, fields) {
+  // Kopie des Ausschnitts mit Rahmen und Nummern über den Zielen, roter Rahmen um die umkreiste Aufgabe (nur für Claude)
+  function markFields(area, fields, lasso) {
     const cv = document.createElement('canvas'); cv.width = area.cv.width; cv.height = area.cv.height;
     const c = cv.getContext('2d');
     c.drawImage(area.cv, 0, 0);
     const xh = Glyphs.xHeight(state.settings.lineSpacing) * area.k, fs = Math.max(11, Math.round(xh * 1.1));
     c.lineWidth = Math.max(1.5, xh * 0.12); c.font = `bold ${fs}px sans-serif`; c.textBaseline = 'top';
     fields.forEach((f, i) => {
-      const hgt = xh * 2;
-      c.strokeStyle = 'rgba(30,100,255,0.9)'; c.strokeRect(f.x0, f.y - hgt, f.x1 - f.x0, hgt);
+      const y0 = f.art === 'linie' ? f.y - xh * 2 : f.y0, y1 = f.art === 'linie' ? f.y : f.y1, col = f.art === 'flaeche' ? 'rgba(20,150,70,' : 'rgba(30,100,255,';
+      c.setLineDash(f.art === 'flaeche' ? [8, 6] : []);
+      c.strokeStyle = col + '0.9)'; c.strokeRect(f.x0 + 1, y0 + 1, f.x1 - f.x0 - 2, y1 - y0 - 2);
       const label = String(i + 1), tw = c.measureText(label).width + 6;
-      c.fillStyle = 'rgba(30,100,255,0.95)'; c.fillRect(f.x0, f.y - hgt, tw, fs + 4);
-      c.fillStyle = '#fff'; c.fillText(label, f.x0 + 3, f.y - hgt + 2);
+      c.fillStyle = col + '0.95)'; c.fillRect(f.x0, y0, tw, fs + 4);
+      c.fillStyle = '#fff'; c.fillText(label, f.x0 + 3, y0 + 2);
     });
+    c.setLineDash([]);
+    if (lasso) { c.strokeStyle = 'rgba(230,20,20,0.95)'; c.lineWidth = 3; c.strokeRect((lasso.x0 - area.x0) * area.k, (lasso.y0 - area.y0) * area.k, (lasso.x1 - lasso.x0) * area.k, (lasso.y1 - lasso.y0) * area.k); }
     return cv.toDataURL('image/jpeg', 0.9).split(',')[1];
   }
 
@@ -3592,16 +3661,66 @@
     const toM = (b) => ({ x0: (b.x0 - mx0) * KM, y0: (b.y0 - my0) * KM, x1: (b.x1 - mx0) * KM, y1: (b.y1 - my0) * KM });
     const taken = [];   // schon gesetzte Antworten (Kartenpixel)
     // Antwortfelder bleiben für ihre Antworten frei: andere Einträge weichen ihnen aus
-    const reserved = fields.map((g) => toM({ x0: area.x0 + g.x0 / area.k, y0: area.y0 + g.y / area.k - baseXh * 2.2, x1: area.x0 + g.x1 / area.k, y1: area.y0 + g.y / area.k }));
+    const rect = (g) => ({ x0: area.x0 + g.x0 / area.k, y0: area.y0 + g.y0 / area.k, x1: area.x0 + g.x1 / area.k, y1: area.y0 + g.y1 / area.k });
+    const reserved = fields.filter((g) => g.art !== 'flaeche').map((g) => g.art === 'zelle' ? toM(rect(g)) : toM({ x0: area.x0 + g.x0 / area.k, y0: area.y0 + g.y / area.k - baseXh * 2.2, x1: area.x0 + g.x1 / area.k, y1: area.y0 + g.y / area.k }));
     const all = [];
     const used = new Set();
+    // Zelle bzw. Kästchen: so groß wie möglich, höchstens normale Schriftgröße, mittig in der Höhe
+    const putCell = (g, text) => {
+      const r = rect(g), w = r.x1 - r.x0, h = r.y1 - r.y0;
+      for (let sz = Math.min(baseXh * 1.1, h / 2.4); sz >= Math.min(baseXh * 0.45, h / 2.4); sz *= 0.9) {
+        const pad = Math.min(sz * 0.6, w * 0.08), st = glyphStrokes(text, { x: 0, y: 0 }, w - 2 * pad, ink, { xh: sz, next: (yy) => yy + sz * 3 });
+        if (!st.length) return null;
+        const b = boundsOf(st);
+        if (b.x1 > w - pad || b.y1 - b.y0 > h * 0.94) continue;
+        // eine Zeile: gleiche Grundlinie in der ganzen Tabellenzeile; mehrere: mittig
+        let dy = b.y1 < sz * 2 ? r.y0 + h / 2 + sz * 0.55 : r.y0 + (h - (b.y1 - b.y0)) / 2 - b.y0;
+        dy = Math.min(Math.max(dy, r.y0 + 1 - b.y0), r.y1 - 1 - b.y1);
+        const dx = r.x0 + (b.x1 < w * 0.6 ? (w - b.x1) / 2 : pad);   // kurze Werte mittig
+        for (const s of st) { s.pts = s.pts.map((q) => [q[0] + dx, q[1] + dy, ...q.slice(2)]); s.bounds = Ink.strokeBounds(s); }
+        return st;
+      }
+      return null;
+    };
+    // freie Fläche: auf den Zeilen des Papiers, mehrere Einträge untereinander
+    const putArea = (g, text) => {
+      const r = rect(g), p = Math.max(0, pageOf(r.y0)), t0 = pTop(p) + firstLine();
+      const line = (yy) => t0 + Math.max(0, Math.ceil((yy - t0) / ls - 0.02)) * ls;
+      for (const s of [1, 0.85, 0.7]) {
+        const sz = baseXh * s, at = { x: r.x0 + sz * 0.6, y: line(Math.max(r.y0 + sz * 2, g.next || 0)) };
+        const st = glyphStrokes(text, at, r.x1 - sz * 0.5, ink, { xh: sz, next: (yy) => yy + ls });
+        if (!st.length) return null;
+        const b = boundsOf(st);
+        if (b.y1 > r.y1 + sz * 0.4 || b.x1 > r.x1 + sz) continue;
+        g.next = b.y1 + sz * 0.6;
+        return st;
+      }
+      return null;
+    };
+    const areaFor = (y, text) => {   // kein Ziel gewählt bzw. dort kein Platz: nächste freie Fläche darunter
+      for (const g of fields.filter((q) => q.art === 'flaeche' && rect(q).y1 > y + ls && rect(q).y0 < y + ls * 6).sort((a, b) => Math.abs(rect(a).y0 - y) - Math.abs(rect(b).y0 - y))) {
+        const st = putArea(g, text); if (st) return st;
+      }
+      return null;
+    };
+    // mehrere Einträge für dieselbe Zelle zusammenfassen
+    const inCell = new Map();
+    items = items.map((it) => Object.fromEntries(Object.entries(it).filter(([, v]) => v !== null))).filter((it) => {
+      if (!it.x && !it.y) { delete it.x; delete it.y; }   // ChatGPT muss alle Felder füllen: 0/0 heißt „nicht angegeben“
+      const g = Number.isInteger(it.feld) && fields[it.feld - 1];
+      if (!g || g.art !== 'zelle') return true;
+      const o = inCell.get(g);
+      if (o) { o.text = `${o.text}\n${it.text || ''}`; return false; }
+      inCell.set(g, it); return true;
+    });
     // Antworten auf erkannten Linien zuerst (die sichersten), dann der Rest in Lesereihenfolge
     const order = items.map((it, i) => ({ it, i, f: fieldOf(it) })).sort((a, b) => (a.f ? 0 : 1) - (b.f ? 0 : 1) || a.i - b.i);
     function fieldOf(it) {
       let f = Number.isInteger(it.feld) && fields[it.feld - 1];
       if (!f && isFinite(it.x) && isFinite(it.y)) {   // Koordinaten nahe einer Linie → auf die Linie
         const xhp = baseXh * area.k;
-        f = fields.find((g) => Math.abs(g.y - it.y) < xhp * 1.6 && it.x >= g.x0 - xhp * 2 && it.x < g.x1 - xhp);
+        f = fields.find((g) => g.art === 'zelle' && it.x >= g.x0 && it.x < g.x1 && it.y >= g.y0 && it.y <= g.y1 + xhp * 0.3)
+          || fields.find((g) => g.art === 'linie' && Math.abs(g.y - it.y) < xhp * 1.6 && it.x >= g.x0 - xhp * 2 && it.x < g.x1 - xhp);
       }
       return f || null;
     }
@@ -3609,6 +3728,14 @@
     for (const { it, f } of order) {
       const text = String(it.text || '').trim();
       if (!text) continue;
+      if (f && f.art !== 'linie') {
+        const st = f.art === 'zelle' ? putCell(f, text) : putArea(f, text) || areaFor(rect(f).y0, text);
+        if (!st) { skipped.push(text); continue; }
+        const nb = boundsOf(st);
+        taken.push(toM({ x0: nb.x0 - baseXh * 0.3, y0: nb.y0 - baseXh * 0.3, x1: nb.x1 + baseXh * 0.3, y1: nb.y1 + baseXh * 0.3 }));
+        all.push(...st);
+        continue;
+      }
       let x, y, gap = 0;
       let xh = isFinite(it.schrifthoehe) && it.schrifthoehe > 0 ? it.schrifthoehe / area.k : baseXh;
       xh = Math.min(baseXh * 1.4, Math.max(baseXh * 0.6, xh));
@@ -3617,7 +3744,7 @@
         x = area.x0 + f.x0 / area.k + xh * 0.3; y = area.y0 + f.y / area.k - xh * 0.25;
         gap = (f.x1 - f.x0) / area.k - xh * 0.5;
       } else {
-        if (!isFinite(it.x) || !isFinite(it.y)) continue;
+        if (!isFinite(it.x) || !isFinite(it.y)) { skipped.push(text); continue; }
         x = area.x0 + it.x / area.k; y = area.y0 + it.y / area.k;
         if (isFinite(it.breite) && it.breite > 0) gap = it.breite / area.k;
       }
@@ -3652,25 +3779,14 @@
         if (x + bw > pageRight + xh * 0.5 || !Fill.isFree(S, block, box, f ? 0.02 : 0.003)) {
           const spot = Fill.findSpot(S, block, {
             x: (x - mx0) * KM, y: (y - my0) * KM, bw: (bw + xh * 0.7) * KM, asc: asc * KM, desc: desc * KM,
-            left: (left - mx0) * KM, right: (pageRight - mx0) * KM,
-            step: Math.max(ls, xh * 3) * KM * 0.5, maxY: Math.min((my1 - my0) * KM - desc * KM, (y - my0 + ls * 4) * KM), dx: xh * KM,
+            left: (x - mx0) * KM, right: (Math.min(pageRight, x + bw + ls * 3) - mx0) * KM,   // nur knapp daneben, sonst landet die Antwort bei einer anderen Aufgabe
+            step: Math.max(ls, xh * 3) * KM * 0.5, maxY: Math.min((my1 - my0) * KM - desc * KM, (y - my0 + ls * 1.1) * KM), dx: xh * KM,
           });
           if (spot) { x = spot.x / KM + mx0 + (spot.x === (x - mx0) * KM ? 0 : xh * 0.7); y = spot.y / KM + my0; st = layout({ x, y }); }
           else {
-            // schmaler umbrechen (mehrzeilig) und erneut suchen; sonst nicht schreiben, sondern im Chat melden
-            let ok = false;
-            for (const frac of [0.6, 0.4, 0.28]) {
-              const wrapW = (pageRight - left) * frac;
-              const t = glyphStrokes(text, { x: 0, y: 0 }, wrapW, ink, { xh, next: (yy) => yy + step });
-              if (!t.length) break;
-              const tb = boundsOf(t), bw2 = tb.x1 + xh * 0.2, asc2 = -tb.y0 + xh * 0.2, desc2 = tb.y1 + xh * 0.1;
-              const sp = Fill.findSpot(S, block, {
-                x: (left - mx0) * KM, y: (y - my0) * KM, bw: bw2 * KM, asc: asc2 * KM, desc: desc2 * KM,
-                left: (left - mx0) * KM, right: (pageRight - mx0) * KM, step: step * KM * 0.5, maxY: Math.min((my1 - my0 - desc2) * KM, (y - my0 + ls * 4) * KM), dx: xh * KM,
-              });
-              if (sp) { x = sp.x / KM + mx0; y = sp.y / KM + my0; st = glyphStrokes(text, { x, y }, x + wrapW, ink, { xh, next: (yy) => yy + step }); ok = true; break; }
-            }
-            if (!ok) { skipped.push(text); continue; }
+            const t = areaFor(y, text);
+            if (!t) { skipped.push(text); continue; }
+            st = t;
           }
         }
         const nb = boundsOf(st);
@@ -3681,7 +3797,7 @@
     // nicht alles passte an seine Stelle: dann alle Antworten nummeriert untereinander unter die Aufgabe,
     // reicht die Seite nicht, auf ein neues Blatt direkt dahinter
     if (skipped.length) {
-      const block = await writeAnswerBlock(area, items, ink, baseXh);
+      const block = await writeAnswerBlock({ ...area, y1: area.lassoY1 ?? area.y1 }, items, ink, baseXh);
       if (block) return { strokes: block.strokes, skipped: [], block: block.page };
     }
     if (all.length) {
@@ -5775,7 +5891,7 @@
         else navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller ? reloadOnce() : navigator.serviceWorker.addEventListener('controllerchange', reloadOnce));
       }
     }
-    window.__app = { state, page, pad, engine, fill: { lassoImage, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, gpad: () => gpad, lassoTap, selAction, aiLassoDone, indexHandwriting, renderNotePageJpeg, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
+    window.__app = { state, page, pad, engine, fill: { lassoImage, fillArea, heftUebersicht, claudeFill, findFields, placeAnswers, markFields, importBundle, openNote, cur: () => page, gpad: () => gpad, lassoTap, selAction, aiLassoDone, indexHandwriting, renderNotePageJpeg, renderRegion, geo: (p) => ({ pX: pX(p), pW: pW(p), pTop: pTop(p), s0: spanX0(), s1: spanX1() }) } };
   }
 
   // ---------------- eingebettet in die Android-App ----------------

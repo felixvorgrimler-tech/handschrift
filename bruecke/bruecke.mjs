@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as Schule from './schule.mjs';
 import * as Extra from './extra.mjs';
+import * as Abgleich from './abgleich.mjs';
 
 const PORT = +(process.env.BRUECKE_PORT || 8787);
 const CLAUDE = process.env.CLAUDE_BIN || 'claude';
@@ -83,9 +84,9 @@ const FILL_SCHEMA = {
         type: 'object',
         properties: {
           text: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' },
-          breite: { type: 'number' }, schrifthoehe: { type: 'number' }, feld: { type: 'integer' },
+          breite: { type: 'number' }, schrifthoehe: { type: 'number' }, feld: { type: 'integer' }, nr: { type: 'string' },
         },
-        required: ['text', 'x', 'y'],
+        required: ['text'],
       },
     },
   },
@@ -153,12 +154,12 @@ function runClaude(prompt, { cwd, schema, system, tools = 'Read', turns = 4 }) {
 }
 
 // Notlösung: dieselbe Anfrage an ChatGPT über die Codex CLI (Sandbox nur lesen, ohne Netz)
-function runCodex(prompt, { cwd, schema, system, image }) {
+function runCodex(prompt, { cwd, schema, system, image, mehr }) {
   return new Promise((resolve, reject) => {
     const outFile = join(cwd, 'antwort.txt');
     const args = ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--color', 'never', '-C', cwd, '-o', outFile];
     if (CODEX_MODEL) args.push('-m', CODEX_MODEL);
-    if (image) args.push('-i', image);
+    for (const b of [image, ...(mehr || [])]) if (b) args.push('-i', b);
     const go = () => {
       args.push('-');
       const p = spawn(CODEX, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
@@ -199,9 +200,9 @@ async function gemini(parts, { system, json } = {}) {
   if (!text) throw new Error('Gemini ohne Antwort');
   return text;
 }
-async function runGemini(prompt, { system, schema, image }) {
+async function runGemini(prompt, { system, schema, image, mehr }) {
   const parts = [{ text: (schema ? prompt + '\n\nAntworte NUR mit JSON nach diesem Schema:\n' + JSON.stringify(schema) : prompt) }];
-  if (image) parts.push({ inline_data: { mime_type: 'image/jpeg', data: (await readFile(image)).toString('base64') } });
+  for (const b of [image, ...(mehr || [])]) if (b) parts.push({ inline_data: { mime_type: 'image/jpeg', data: (await readFile(b)).toString('base64') } });
   const text = await gemini(parts, { system, json: !!schema });
   return { result: text, structured: schema ? jsonFrom(text) : null, via: 'gemini' };
 }
@@ -266,10 +267,16 @@ async function handle(req) {
       img = join(dir, 'ausschnitt.jpg');
       await writeFile(img, Buffer.from(req.image, 'base64'));
     }
-    const see = img ? `Lies zuerst mit dem Read-Werkzeug das Bild ${img} (das ist der Ausschnitt bzw. die Seite).\n\n` : '';
+    // weitere Bilder (z. B. Aufgabe groß, Heftübersicht) – Bild 2, 3, … im Auftrag
+    const mehr = [];
+    for (const [i, b] of (Array.isArray(req.bilder) ? req.bilder.slice(0, 4) : []).entries()) {
+      const f = join(dir, `bild${i + 2}.jpg`);
+      await writeFile(f, Buffer.from(String(b.data || ''), 'base64')); mehr.push(f);
+    }
+    const see = img && mehr.length ? `Lies zuerst mit dem Read-Werkzeug alle Bilder in einem Schritt: Bild 1 ${img}, ${mehr.map((f, i) => `Bild ${i + 2} ${f}`).join(', ')}.\n\n` : img ? `Lies zuerst mit dem Read-Werkzeug das Bild ${img} (das ist der Ausschnitt bzw. die Seite).\n\n` : '';
     lastVia = 'claude';
     const ai = async (prompt, opts) => {
-      const r = await runAI(see + prompt, { ...opts, image: img || undefined, codexPrompt: (img ? 'Das angehängte Bild ist der Ausschnitt bzw. die Seite.\n\n' : '') + prompt });
+      const r = await runAI(see + prompt, { ...opts, turns: 4 + mehr.length * 2, image: img || undefined, mehr, codexPrompt: (mehr.length ? 'Die Bilder 1, 2, … sind in dieser Reihenfolge angehängt.\n\n' : img ? 'Das angehängte Bild ist der Ausschnitt bzw. die Seite.\n\n' : '') + prompt });
       lastVia = r.via; return r;
     };
     if (req.mode === 'klausuren') {
@@ -360,9 +367,13 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET' && req.url === '/gemini') return reply({ eingerichtet: !!(await geminiKey()) });
     } catch (e) { console.error(new Date().toISOString(), req.url, e.message); return send(502, { error: e.message }); }
   }
-  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true, schule: true, youtube: true, google: true, grafik: true, chatgpt: true, gemini: !!(await geminiKey()), diktat: true });
+  if (req.method === 'GET' && req.url === '/ping') return send(200, { ok: true, schule: true, youtube: true, google: true, grafik: true, chatgpt: true, gemini: !!(await geminiKey()), diktat: true, abgleich: true });
   // Stundenplan, Hausaufgaben, Push (schule.mjs)
   const url = new URL(req.url, 'http://x');
+  if (url.pathname.startsWith('/abgleich/')) {   // Notizen Tablet ↔ Handy (abgleich.mjs), Inhalt ist verschlüsselt
+    try { const out = await Abgleich.route(req, res, url); if (out === true) return; const { code, ...rest } = out; return send(code || (out.error ? 400 : 200), rest); }
+    catch (e) { console.error(new Date().toISOString(), 'abgleich', e.message); if (res.headersSent) return res.destroy(); return send(502, { error: e.message }); }
+  }
   if (url.pathname.startsWith('/schule/') || url.pathname.startsWith('/push/')) {
     const readBody = async () => { let b = ''; for await (const c of req) { b += c; if (b.length > 1e6) throw new Error('Zu groß'); } return b ? JSON.parse(b) : {}; };
     try {
