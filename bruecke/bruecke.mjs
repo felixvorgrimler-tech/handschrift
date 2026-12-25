@@ -44,7 +44,33 @@ async function secret() {
   return s;
 }
 const KEY = await secret();
-Schule.start(CONF, KEY);
+let queue = Promise.resolve();   // eine Anfrage nach der anderen
+// Fehlersuche, wenn die Drive-Sicherung hängt: Claude sucht, Codex prüft nach (fällt einer aus, zählt der andere)
+Schule.start(CONF, KEY, {
+  googleNeu: () => Extra.googleCheck(true),
+  zustand: async () => ({
+    google: await Extra.googleCheck(true),
+    log: await new Promise((ok) => {
+      const p = spawn('journalctl', ['--user', '-u', 'handschrift-bruecke', '-n', '60', '--no-pager', '-o', 'short-iso'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      let o = ''; p.stdout.on('data', (d) => { o += d; }); p.on('error', () => ok('(nicht lesbar)')); p.on('close', () => ok(o.slice(-8000)));
+    }),
+  }),
+  ki: (prompt, schema) => {
+    const job = queue.then(async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'hsb-'));
+      const lauf = async (f, p) => { const r = await f(p, { cwd: dir, schema }); const d = r.structured || jsonFrom(r.result); if (!d) throw new Error('keine verwertbare Antwort'); return d; };
+      try {
+        const a = await lauf(runClaude, prompt).catch((e) => { console.error('Sicherungshilfe Claude:', e.message); return null; });
+        const b = await lauf(runCodex, prompt + (a ? `\n\nEin Kollege meint: ${JSON.stringify(a)}\nPrüfe das kritisch und gib den endgültigen Befund.` : ''))
+          .catch((e) => { console.error('Sicherungshilfe Codex:', e.message); return null; });
+        if (!a && !b) throw new Error('weder Claude noch Codex haben geantwortet');
+        return { ...(b || a), von: a && b ? 'claude+codex' : a ? 'claude' : 'codex' };
+      } finally { rm(dir, { recursive: true, force: true }).catch(() => {}); }
+    });
+    queue = job.catch(() => {});
+    return job;
+  },
+});
 Extra.start(CONF);
 
 const FILL_SCHEMA = {
@@ -232,7 +258,6 @@ function jsonFrom(text) {
   try { return JSON.parse(s); } catch { return null; }
 }
 
-let queue = Promise.resolve();   // eine Anfrage nach der anderen
 async function handle(req) {
   const dir = await mkdtemp(join(tmpdir(), 'hsb-'));
   try {

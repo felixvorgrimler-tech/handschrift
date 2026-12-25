@@ -83,6 +83,14 @@ export async function googleCallback(url) {
   return '';
 }
 
+/** Zustand der Google-Anmeldung für die Fehlersuche (ohne Schlüssel); frisch = Zwischenspeicher vorher leeren */
+export async function googleCheck(frisch) {
+  if (frisch) cache = null;
+  const c = await gconf();
+  const r = await googleToken().catch((e) => ({ error: e.message }));
+  return { ok: !r.error, fehler: r.error || '', verbundenSeit: c?.at ? new Date(c.at).toISOString() : 'nie' };
+}
+
 export async function googleToken() {
   if (cache && Date.now() < cache.until - 120000) return { access_token: cache.access_token, expires_in: Math.round((cache.until - Date.now()) / 1000), scope: cache.scope };
   const c = await gconf();
@@ -92,6 +100,8 @@ export async function googleToken() {
     body: new URLSearchParams({ client_id: c.client_id, client_secret: c.client_secret, refresh_token: c.refresh_token, grant_type: 'refresh_token' }),
   });
   const j = await r.json().catch(() => ({}));
+  // invalid_grant: Anmeldung abgelaufen (Google-Projekt im Status „Test“: nach 7 Tagen) oder entzogen – hilft nur neu verbinden
+  if (!r.ok && j.error === 'invalid_grant') return { code: 502, error: 'Google-Anmeldung abgelaufen – bitte unter Einstellungen neu mit Google verbinden' };
   if (!r.ok) return { code: 502, error: 'Google: ' + (j.error_description || j.error || r.status) };
   cache = { access_token: j.access_token, until: Date.now() + (j.expires_in || 3600) * 1000, scope: j.scope || c.scope };
   return { access_token: j.access_token, expires_in: j.expires_in || 3600, scope: cache.scope };
